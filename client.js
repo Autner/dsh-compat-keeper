@@ -844,7 +844,7 @@ window.__ModuleLoader__.load({
               name: 'plugins.tab',
               id: TAB_ID,
               order: 90,
-              label: '兼容',
+              label: '兼容状态',
             }, GuardOverviewTab))
           } catch { /* ignore if slot unavailable */ }
 
