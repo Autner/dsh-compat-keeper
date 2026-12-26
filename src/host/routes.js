@@ -24,6 +24,11 @@ import {
   startGithubDeviceFlow,
   verifyGithubToken,
 } from '../core/github.js'
+import {
+  getRestoreJobStatus,
+  installSinglePlugin,
+  startBatchRestoreJob,
+} from '../core/installer.js'
 import { runSelfCheck } from '../core/selfcheck.js'
 import {
   clearGithubAuth,
@@ -223,17 +228,12 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
         const selfCheck = runSelfCheck({ profileDir, hostContext: ctx })
         if (!selfCheck.ok) return fail('selfcheck-locked', '本插件自检未通过，已锁定配置写入')
         try {
-          const excl = addReleaseAgeExclude(profileDir, spec)
-          let installed = false
-          let note = `已将 ${excl.entry} 加入 24h 观察期白名单。`
-          try {
-            await installPluginViaHost(ctx, spec)
-            installed = true
-            note = `已跳过 24h 观察期并安装 ${spec}，请重启或刷新生效。`
-          } catch (e) {
-            note = `${note} ${e instanceof Error ? e.message : String(e)}`
-          }
-          return ok({ excluded: excl.entry, installed, note })
+          const res = await installSinglePlugin({ profileDir, guardDir, spec, hostContext: ctx })
+          return ok({
+            installed: true,
+            spec: res.spec,
+            note: `已跳过 24h 观察期并成功安装 ${res.spec}，且已完成体检。请点击「立即重启」生效。`,
+          })
         } catch (err) {
           return fail('install-exact-failed', err instanceof Error ? err.message : String(err))
         }
@@ -442,6 +442,44 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
           return fail('github-pull-failed', err instanceof Error ? err.message : String(err))
         }
       },
+    },
+    {
+      path: `${ROUTE_PREFIX}/github/restore`,
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: async request => {
+        const body = await readBody(request)
+        const selfCheck = runSelfCheck({ profileDir, hostContext: ctx })
+        if (!selfCheck.ok) return fail('selfcheck-locked', '本插件自检未通过，已锁定安装操作')
+        try {
+          let items = Array.isArray(body.items) ? body.items : null
+          if (!items) {
+            const auth = loadGithubAuth(guardDir)
+            if (!auth?.token || !auth?.login) {
+              return fail('github-not-connected', '请先授权登录 GitHub 账号')
+            }
+            const pulled = await pullPluginsMdFromGithub({
+              token: auth.token,
+              owner: auth.login,
+              repoName: auth.repoName || DEFAULT_PRIVATE_REPO,
+            })
+            const parsed = parsePluginsMarkdown(pulled.content)
+            const pkg = readJsonSafe(path.join(profileDir, 'package.json'), {}) || {}
+            const installed = new Set(Object.keys(pkg.dependencies || {}))
+            items = parsed.filter(item => !installed.has(item.name))
+          }
+          const job = startBatchRestoreJob({ profileDir, guardDir, items, hostContext: ctx })
+          return ok(job)
+        } catch (err) {
+          return fail('github-restore-failed', err instanceof Error ? err.message : String(err))
+        }
+      },
+    },
+    {
+      path: `${ROUTE_PREFIX}/github/restore-status`,
+      methods: ['GET'],
+      requestBody: 'buffered',
+      fetch: async () => ok(getRestoreJobStatus()),
     },
   ]
 

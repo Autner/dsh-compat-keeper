@@ -306,6 +306,23 @@ window.__ModuleLoader__.load({
       const [deviceFlow, setDeviceFlow] = useState(null)
       const [exactSpec, setExactSpec] = useState('')
       const [pulledInfo, setPulledInfo] = useState(null)
+      const [restoreJob, setRestoreJob] = useState(null)
+
+      useEffect(() => {
+        if (!restoreJob || !restoreJob.running) return
+        const id = setInterval(async () => {
+          try {
+            const st = await apiCall('GET', '/github/restore-status')
+            setRestoreJob(st)
+            if (!st.running) {
+              clearInterval(id)
+              await refreshState()
+              if (st.summary) setNotice(st.summary)
+            }
+          } catch { /* ignore */ }
+        }, 1500)
+        return () => clearInterval(id)
+      }, [restoreJob?.running])
 
       const runRecheck = useCallback(async () => {
         setBusy(true); setNotice('')
@@ -449,7 +466,21 @@ window.__ModuleLoader__.load({
           const r = await apiCall('POST', '/github/pull')
           setPulledInfo(r)
           setPanel('pluginsMd')
-          setNotice(`已从私有仓库 ${r.repo} 拉取清单（共 ${r.totalCount} 个插件，本机缺失 ${r.missing.length} 个）。`)
+          setNotice(
+            r.missing.length > 0
+              ? `已从私有仓库 ${r.repo} 拉取清单：共 ${r.totalCount} 个插件，本机缺失 ${r.missing.length} 个，可点击下方按钮一键安装最新版！`
+              : `已从私有仓库 ${r.repo} 拉取清单：云端 ${r.totalCount} 个插件在本机均已安装。`
+          )
+        } catch (e) { setNotice(e.message) } finally { setBusy(false) }
+      }
+
+      const handleStartRestore = async () => {
+        if (!pulledInfo?.missing?.length) return
+        setBusy(true); setNotice('')
+        try {
+          const job = await apiCall('POST', '/github/restore', { items: pulledInfo.missing })
+          setRestoreJob(job)
+          setNotice(`已开始批量恢复安装 ${job.total} 个插件（自动拉取最新版本并体检放行）…`)
         } catch (e) { setNotice(e.message) } finally { setBusy(false) }
       }
 
@@ -645,6 +676,15 @@ window.__ModuleLoader__.load({
           h('div', { className: 'dpg-row', style: { marginBottom: '8px' } },
             h('strong', null, pulledInfo ? `云端清单 (${pulledInfo.repo})` : '本机 plugins.md 清单'),
             h('div', { className: 'dpg-actions' },
+              pulledInfo && pulledInfo.missing?.length > 0
+                ? h('button', {
+                    className: 'dpg-btn primary sm',
+                    disabled: busy || restoreJob?.running,
+                    onClick: handleStartRestore,
+                  }, restoreJob?.running
+                    ? `⏳ 安装中 (${restoreJob.done}/${restoreJob.total})…`
+                    : `🚀 一键安装全部缺失插件 (${pulledInfo.missing.length} 个最新版)`)
+                : null,
               h('button', {
                 className: 'dpg-btn sm',
                 onClick: async () => { await copyToClipboard(pulledInfo ? pulledInfo.content : state.pluginsMd); setNotice('已复制 plugins.md 内容') },
@@ -654,7 +694,25 @@ window.__ModuleLoader__.load({
           ),
           pulledInfo && pulledInfo.missing?.length > 0
             ? h('div', { style: { marginBottom: '8px', fontSize: '12px' } },
-                `本机尚未安装的插件（${pulledInfo.missing.length} 个）：${pulledInfo.missing.map(m => m.spec).join('、')}`
+                `本机尚未安装的插件（${pulledInfo.missing.length} 个）：${pulledInfo.missing.map(m => m.name).join('、')}`
+              )
+            : null,
+          restoreJob
+            ? h('div', { className: `dpg-card ${restoreJob.running ? 'amber' : 'green'}`, style: { marginBottom: '10px' } },
+                h('div', { className: 'dpg-row' },
+                  h('strong', null, restoreJob.running
+                    ? `正在一键恢复插件 (${restoreJob.done}/${restoreJob.total})：${restoreJob.current || ''}`
+                    : (restoreJob.summary || '恢复任务已结束')
+                  ),
+                  !restoreJob.running && restoreJob.succeeded?.length > 0
+                    ? h('button', { className: 'dpg-btn primary sm', onClick: handleRestart }, '⚡ 立即重启生效')
+                    : null
+                ),
+                restoreJob.failed?.length > 0
+                  ? h('div', { style: { fontSize: '12px', color: '#dc2626', marginTop: '6px' } },
+                      `安装失败（${restoreJob.failed.length} 个）：${restoreJob.failed.map(f => `${f.name}(${f.error})`).join('；')}`
+                    )
+                  : null
               )
             : null,
           h('div', { className: 'dpg-pre' }, pulledInfo ? pulledInfo.content : (state.pluginsMd || '(暂无内容)'))

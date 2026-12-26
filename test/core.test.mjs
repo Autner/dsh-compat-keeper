@@ -13,6 +13,7 @@ import {
   pausePluginManual,
   runFullAudit,
 } from '../src/core/checker.js'
+import { detectBundledPnpm, normalizeRestoreSpec } from '../src/core/installer.js'
 import { runSelfCheck } from '../src/core/selfcheck.js'
 import { evaluateUnmetRequirements, isExactSemver, satisfiesRange } from '../src/core/semver.js'
 import { readJsonSafe } from '../src/core/storage.js'
@@ -157,6 +158,19 @@ test('full audit classifies native / bridged / broken, syncs compatibility.json,
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true })
   }
+})
+
+test('bundled pnpm detector finds DSH runtime node and pnpm.mjs, and restore specs target latest', () => {
+  const b = detectBundledPnpm()
+  assert.equal(b.ok, true)
+  assert.equal(b.mode, 'bundled')
+  assert.ok(b.nodeBin.endsWith('node.exe') || b.nodeBin.endsWith('node'))
+  assert.ok(b.pnpmMjs.endsWith('pnpm.mjs'))
+
+  assert.equal(normalizeRestoreSpec({ name: 'dshmarket', spec: 'dshmarket' }), 'dshmarket@latest')
+  assert.equal(normalizeRestoreSpec({ name: '@linxin666/dsh-web-all', spec: '@linxin666/dsh-web-all' }), '@linxin666/dsh-web-all@latest')
+  assert.equal(normalizeRestoreSpec({ name: 'foo', spec: 'foo@1.2.3' }), 'foo@1.2.3')
+  assert.equal(normalizeRestoreSpec({ name: 'bar', spec: 'github:owner/bar' }), 'github:owner/bar')
 })
 
 test('client.js has valid JavaScript syntax', () => {
