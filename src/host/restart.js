@@ -1,10 +1,11 @@
 /**
  * 安全的桌面端一键重启辅助：
- * 在 Windows 上通过 WMI Win32_Process.Create 派发完全脱离 Electron 进程树/Job 对象的独立 PowerShell，
- * 等待响应返回后关闭旧的 DeepSeek Harness 进程并重新拉起桌面端，彻底避免引号转义错误与父进程关闭连带杀子进程的问题。
+ * 在 Windows 上写入临时 .ps1 重启脚本并通过 WMI Win32_Process.Create 独立派发（脱离 Electron 进程树/Job），
+ * 等待 HTTP 响应返回后关闭旧 DeepSeek Harness 进程并重新拉起桌面端，结束后自动清理临时脚本。
  */
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 
 function findDesktopExecutable() {
@@ -28,27 +29,42 @@ export function encodePowerShellCommand(script) {
   return Buffer.from(String(script), 'utf16le').toString('base64')
 }
 
-export function buildWindowsRestartScripts(exePath, psExe = resolvePowerShellExe()) {
+export function buildWindowsRestartScripts(exePath, psExe = resolvePowerShellExe(), scriptFilePath = null) {
   const escapedExe = String(exePath).replace(/'/g, "''")
+  const targetScript = scriptFilePath || path.join(os.tmpdir(), `dsh-plugin-guard-restart-${Date.now()}.ps1`)
+  const escapedScript = String(targetScript).replace(/'/g, "''")
+  const escapedPs = String(psExe).replace(/'/g, "''")
+
   const innerScript = [
     'Start-Sleep -Milliseconds 700',
     "Get-Process -Name 'DeepSeek Harness' -ErrorAction SilentlyContinue | Stop-Process -Force",
-    'Start-Sleep -Milliseconds 800',
+    'Start-Sleep -Milliseconds 900',
     `$exe = '${escapedExe}'`,
-    '$cmd = \'"\' + $exe + \'"\'',
-    'try { $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd }; if ($r.ReturnValue -ne 0) { Start-Process -FilePath $exe } } catch { Start-Process -FilePath $exe }',
-  ].join('; ')
+    '$cmd = "`"$exe`""',
+    'try {',
+    '  $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd }',
+    '  if ($r.ReturnValue -ne 0) { Start-Process -FilePath $exe }',
+    '} catch {',
+    '  Start-Process -FilePath $exe',
+    '}',
+    'Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue',
+  ].join('\r\n')
 
-  const innerEncoded = encodePowerShellCommand(innerScript)
-  const escapedPs = String(psExe).replace(/'/g, "''")
   const outerScript = [
     `$ps = '${escapedPs}'`,
-    `$cmd = '"' + $ps + '" -NoProfile -WindowStyle Hidden -EncodedCommand ${innerEncoded}'`,
-    'try { $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd }; if ($r.ReturnValue -ne 0) { Start-Process -WindowStyle Hidden -FilePath $ps -ArgumentList @("-NoProfile","-WindowStyle","Hidden","-EncodedCommand","' + innerEncoded + '") } } catch { Start-Process -WindowStyle Hidden -FilePath $ps -ArgumentList @("-NoProfile","-WindowStyle","Hidden","-EncodedCommand","' + innerEncoded + '") }',
-  ].join('; ')
+    `$sf = '${escapedScript}'`,
+    '$cmd = "`"$ps`" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$sf`""',
+    'try {',
+    '  $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd }',
+    '  if ($r.ReturnValue -ne 0) { Start-Process -WindowStyle Hidden -FilePath $ps -ArgumentList @("-NoProfile","-ExecutionPolicy","Bypass","-WindowStyle","Hidden","-File",$sf) }',
+    '} catch {',
+    '  Start-Process -WindowStyle Hidden -FilePath $ps -ArgumentList @("-NoProfile","-ExecutionPolicy","Bypass","-WindowStyle","Hidden","-File",$sf)',
+    '}',
+  ].join('\r\n')
 
   return {
     psExe,
+    scriptFilePath: targetScript,
     innerScript,
     outerScript,
     outerEncoded: encodePowerShellCommand(outerScript),
@@ -58,7 +74,8 @@ export function buildWindowsRestartScripts(exePath, psExe = resolvePowerShellExe
 export function scheduleDesktopRestart() {
   const exe = findDesktopExecutable()
   if (process.platform === 'win32' && exe) {
-    const { psExe, outerEncoded } = buildWindowsRestartScripts(exe)
+    const { psExe, scriptFilePath, innerScript, outerEncoded } = buildWindowsRestartScripts(exe)
+    fs.writeFileSync(scriptFilePath, '\uFEFF' + innerScript, 'utf8')
     const child = spawn(psExe, ['-NoProfile', '-WindowStyle', 'Hidden', '-EncodedCommand', outerEncoded], {
       detached: true,
       stdio: 'ignore',

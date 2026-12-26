@@ -286,8 +286,13 @@ test('runtime fiber inspection detects pending-deps with rename hint and failed 
 
 test('windows restart script encodes cleanly without uninterpolated tokens', () => {
   const exe = "C:\\Users\\Test\\AppData\\Local\\Programs\\DeepSeek Harness\\DeepSeek Harness.exe"
-  const built = buildWindowsRestartScripts(exe, 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe')
+  const built = buildWindowsRestartScripts(
+    exe,
+    'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+    'C:\\Temp\\dsh-restart.ps1'
+  )
   assert.ok(built.innerScript.includes(exe))
+  assert.ok(built.outerScript.includes('C:\\Temp\\dsh-restart.ps1'))
   assert.equal(built.innerScript.includes('${'), false)
   assert.equal(built.outerScript.includes('${'), false)
   assert.equal(Buffer.from(built.outerEncoded, 'base64').toString('utf16le'), built.outerScript)
