@@ -685,6 +685,18 @@ export function resumePluginManual({ profileDir, guardDir, pkgName }) {
   return state
 }
 
+export function dismissRollbackRecord({ guardDir, pkgName }) {
+  const state = loadGuardState(guardDir)
+  if (state.previousVersions && Object.hasOwn(state.previousVersions, pkgName)) {
+    delete state.previousVersions[pkgName]
+  }
+  if (Array.isArray(state.plugins)) {
+    state.plugins = state.plugins.map(p => (p.id === pkgName ? { ...p, previousVersion: null } : p))
+  }
+  saveGuardState(guardDir, state)
+  return state
+}
+
 export function recordRuntimeError({ guardDir, pkgName, message }) {
   const state = loadGuardState(guardDir)
   state.runtimeErrors = state.runtimeErrors || {}

@@ -44,6 +44,9 @@ window.__ModuleLoader__.load({
         .dpg-btn.danger{background:rgba(239,68,68,.14);border-color:rgba(239,68,68,.45);color:#dc2626;font-weight:600}
         .dpg-btn.amber{background:rgba(245,158,11,.14);border-color:rgba(245,158,11,.45);color:#b45309;font-weight:600}
         .dpg-btn.sm{padding:3px 9px;font-size:11.5px;border-radius:6px}
+        .dpg-split{display:inline-flex;align-items:stretch}
+        .dpg-split .dpg-btn:first-child{border-top-right-radius:0;border-bottom-right-radius:0;border-right:none}
+        .dpg-split .dpg-btn:last-child{border-top-left-radius:0;border-bottom-left-radius:0;padding:3px 6px}
         .dpg-kpi{padding:5px 11px;border-radius:8px;border:1px solid var(--dsh-border-subtle, rgba(128,128,128,.28));background:transparent;color:inherit;cursor:pointer;font-size:12px;font-weight:600}
         .dpg-kpi.active{border-color:#2563eb;box-shadow:0 0 0 1px #2563eb}
         .dpg-table{width:100%;border-collapse:separate;border-spacing:0;border:1px solid var(--dsh-border-subtle, rgba(128,128,128,.25));border-radius:10px;overflow:hidden}
@@ -425,6 +428,15 @@ window.__ModuleLoader__.load({
         } catch (e) { setMsg(`回退失败：${e.message}`) } finally { setBusy(false) }
       }
 
+      const onDismissRollback = async () => {
+        setBusy(true); setMsg('')
+        try {
+          cachedState = await apiCall('POST', '/dismiss-rollback', { id: item.id })
+          notifyListeners()
+          setMsg('已确认新版稳定，回退记录已清理。')
+        } catch (e) { setMsg(e.message) } finally { setBusy(false) }
+      }
+
       const extraBtns = []
       if (!scFailed && item.availableUpdate?.latest) {
         extraBtns.push(
@@ -437,7 +449,16 @@ window.__ModuleLoader__.load({
       }
       if (!scFailed && item.previousVersion) {
         extraBtns.push(
-          h('button', { key: 'rb', className: 'dpg-btn amber sm', disabled: busy, onClick: onRollback }, `↩ 回退到 v${item.previousVersion}`)
+          h('span', { key: 'rb', className: 'dpg-split' },
+            h('button', { className: 'dpg-btn amber sm', disabled: busy, onClick: onRollback }, `↩ 回退到 v${item.previousVersion}`),
+            h('button', {
+              className: 'dpg-btn amber sm',
+              disabled: busy,
+              title: '确认不需要回退，移除此按钮并清理回退记录',
+              'aria-label': '清理回退记录',
+              onClick: onDismissRollback,
+            }, '×')
+          )
         )
       }
 
@@ -746,6 +767,15 @@ window.__ModuleLoader__.load({
               : `已将 ${id} 更新至 v${r.toVersion}（原 v${r.fromVersion || '?'} 可随时一键回退），并已完成体检续签。请点击「立即重启」生效。`
           )
         } catch (e) { setNotice(`${rollback ? '回退' : '更新'}失败：${e.message}`) } finally { setBusy(false) }
+      }
+
+      const handleDismissRollback = async id => {
+        setBusy(true); setNotice('')
+        try {
+          cachedState = await apiCall('POST', '/dismiss-rollback', { id })
+          notifyListeners()
+          setNotice(`已清理 ${id} 的回退记录。`)
+        } catch (e) { setNotice(e.message) } finally { setBusy(false) }
       }
 
       const updatablePlugins = plugins.filter(p => p.availableUpdate && p.availableUpdate.latest)
@@ -1135,12 +1165,20 @@ window.__ModuleLoader__.load({
                               }, p.availableUpdate.blockedByOfficial ? `跨版更新` : `更新`)
                             : null,
                           p.previousVersion
-                            ? h('button', {
-                                key: 'rb',
-                                className: 'dpg-btn amber sm',
-                                disabled: busy || restoreJob?.running,
-                                onClick: () => handleUpdateOne(p.id, p.previousVersion, true),
-                              }, `↩ v${p.previousVersion}`)
+                            ? h('span', { key: 'rb', className: 'dpg-split' },
+                                h('button', {
+                                  className: 'dpg-btn amber sm',
+                                  disabled: busy || restoreJob?.running,
+                                  onClick: () => handleUpdateOne(p.id, p.previousVersion, true),
+                                }, `↩ v${p.previousVersion}`),
+                                h('button', {
+                                  className: 'dpg-btn amber sm',
+                                  disabled: busy || restoreJob?.running,
+                                  title: '确认不需要回退，移除此按钮并清理回退记录',
+                                  'aria-label': `清理 ${p.id} 的回退记录`,
+                                  onClick: () => handleDismissRollback(p.id),
+                                }, '×')
+                              )
                             : null,
                           ...(p.status === 'paused'
                             ? [

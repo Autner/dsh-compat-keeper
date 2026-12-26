@@ -9,6 +9,7 @@ import {
   addReleaseAgeExclude,
   buildPluginBrief,
   collectRuntimeFiberIssues,
+  dismissRollbackRecord,
   extractPatchDeepseekSpecifiers,
   generatePluginsMarkdown,
   parsePluginsMarkdown,
@@ -352,6 +353,16 @@ test('cross-version update checker detects blocked updates and syncCompatibility
     assert.deepEqual(readJsonSafe(path.join(profileDir, 'compatibility.json')), { 'demo-old@1.3.0': ['0.4.0-rc.1'] })
     syncCompatibilityFile(profileDir, '0.4.0-rc.1', ['demo-old@1.3.1'], [])
     assert.deepEqual(readJsonSafe(path.join(profileDir, 'compatibility.json')), { 'demo-old@1.3.1': ['0.4.0-rc.1'] })
+
+    // Verify dismissRollbackRecord removes previousVersions metadata cleanly
+    const st = readJsonSafe(path.join(guardDir, 'state.json'))
+    st.previousVersions = { 'demo-old': { version: '1.3.0', updatedAt: new Date().toISOString() } }
+    st.plugins = st.plugins.map(p => (p.id === 'demo-old' ? { ...p, previousVersion: '1.3.0' } : p))
+    fs.writeFileSync(path.join(guardDir, 'state.json'), JSON.stringify(st, null, 2))
+    const cleaned = dismissRollbackRecord({ guardDir, pkgName: 'demo-old' })
+    assert.equal(cleaned.previousVersions['demo-old'], undefined)
+    assert.equal(cleaned.plugins.find(p => p.id === 'demo-old').previousVersion, null)
+    assert.equal(readJsonSafe(path.join(guardDir, 'state.json')).previousVersions['demo-old'], undefined)
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true })
   }

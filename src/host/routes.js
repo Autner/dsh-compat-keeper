@@ -5,6 +5,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {
   buildPluginBrief,
+  dismissRollbackRecord,
   parsePluginsMarkdown,
   pausePluginManual,
   recordRuntimeError,
@@ -263,6 +264,27 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
           })
         } catch (err) {
           return fail('update-plugin-failed', err instanceof Error ? err.message : String(err))
+        }
+      },
+    },
+    {
+      path: `${ROUTE_PREFIX}/dismiss-rollback`,
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: async request => {
+        const body = await readBody(request)
+        const id = typeof body.id === 'string' ? body.id.trim() : ''
+        if (!id) return fail('invalid-input', '缺少插件名 id')
+        try {
+          const state = dismissRollbackRecord({ guardDir, pkgName: id })
+          const auth = loadGithubAuth(guardDir)
+          return ok({
+            ...state,
+            pluginsMd: readPluginsMdFile(guardDir),
+            github: sanitizeGithubStatus(auth, guardDir),
+          })
+        } catch (err) {
+          return fail('dismiss-rollback-failed', err instanceof Error ? err.message : String(err))
         }
       },
     },
