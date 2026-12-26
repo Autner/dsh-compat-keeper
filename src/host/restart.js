@@ -1,5 +1,7 @@
 /**
- * 安全的桌面端一键重启辅助：在 Windows 上通过独立子进程延迟重启 DeepSeek Harness.exe
+ * 安全的桌面端一键重启辅助：
+ * 在 Windows 上通过 WMI Win32_Process.Create 派发完全脱离 Electron 进程树/Job 对象的独立 PowerShell，
+ * 等待响应返回后关闭旧的 DeepSeek Harness 进程并重新拉起桌面端，彻底避免引号转义错误与父进程关闭连带杀子进程的问题。
  */
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
@@ -16,21 +18,51 @@ function findDesktopExecutable() {
   return null
 }
 
+function resolvePowerShellExe() {
+  const sysRoot = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows'
+  const full = path.join(sysRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+  return fs.existsSync(full) ? full : 'powershell.exe'
+}
+
+export function encodePowerShellCommand(script) {
+  return Buffer.from(String(script), 'utf16le').toString('base64')
+}
+
+export function buildWindowsRestartScripts(exePath, psExe = resolvePowerShellExe()) {
+  const escapedExe = String(exePath).replace(/'/g, "''")
+  const innerScript = [
+    'Start-Sleep -Milliseconds 700',
+    "Get-Process -Name 'DeepSeek Harness' -ErrorAction SilentlyContinue | Stop-Process -Force",
+    'Start-Sleep -Milliseconds 800',
+    `$exe = '${escapedExe}'`,
+    '$cmd = \'"\' + $exe + \'"\'',
+    'try { $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd }; if ($r.ReturnValue -ne 0) { Start-Process -FilePath $exe } } catch { Start-Process -FilePath $exe }',
+  ].join('; ')
+
+  const innerEncoded = encodePowerShellCommand(innerScript)
+  const escapedPs = String(psExe).replace(/'/g, "''")
+  const outerScript = [
+    `$ps = '${escapedPs}'`,
+    `$cmd = '"' + $ps + '" -NoProfile -WindowStyle Hidden -EncodedCommand ${innerEncoded}'`,
+    'try { $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd }; if ($r.ReturnValue -ne 0) { Start-Process -WindowStyle Hidden -FilePath $ps -ArgumentList @("-NoProfile","-WindowStyle","Hidden","-EncodedCommand","' + innerEncoded + '") } } catch { Start-Process -WindowStyle Hidden -FilePath $ps -ArgumentList @("-NoProfile","-WindowStyle","Hidden","-EncodedCommand","' + innerEncoded + '") }',
+  ].join('; ')
+
+  return {
+    psExe,
+    innerScript,
+    outerScript,
+    outerEncoded: encodePowerShellCommand(outerScript),
+  }
+}
+
 export function scheduleDesktopRestart() {
   const exe = findDesktopExecutable()
   if (process.platform === 'win32' && exe) {
-    // 通过独立 PowerShell 进程等待 800ms 后关闭旧实例，并用 WMI Create 拉起全新独立进程（避免被旧 Electron Job 关联关闭）
-    const escaped = exe.replace(/'/g, "''")
-    const psCmd = [
-      'Start-Sleep -Milliseconds 800;',
-      "Get-Process 'DeepSeek Harness' -ErrorAction SilentlyContinue | Stop-Process -Force;",
-      'Start-Sleep -Milliseconds 700;',
-      `$cmd = '"' + '${escaped}' + '"';`,
-      "try { $null = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd } } catch { Start-Process -FilePath '${escaped}' }",
-    ].join(' ')
-    const child = spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', psCmd], {
+    const { psExe, outerEncoded } = buildWindowsRestartScripts(exe)
+    const child = spawn(psExe, ['-NoProfile', '-WindowStyle', 'Hidden', '-EncodedCommand', outerEncoded], {
       detached: true,
       stdio: 'ignore',
+      windowsHide: true,
     })
     child.unref()
     return { scheduled: true, mode: 'windows-desktop', exe }
