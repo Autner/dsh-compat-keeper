@@ -57,6 +57,10 @@ window.__ModuleLoader__.load({
         .dpg-banner.warn{background:#fffbeb;color:#92400e;border-color:#fcd34d}
         .dpg-banner.danger{background:#fef2f2;color:#991b1b;border-color:#fca5a5}
         .dpg-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:#3b82f6;margin-left:3px}
+        /* 修复 DSH 插件页顶栏标签过多时横向溢出遮挡右侧工具栏按钮的问题 */
+        [class*="pageTabs"]:has([role="tablist"]){overflow-x:auto!important;max-width:100%!important;min-width:0!important;scrollbar-width:none}
+        [class*="pageTabs"]:has([role="tablist"])::-webkit-scrollbar{display:none}
+        [class*="pageTabList"]{gap:14px!important}
       `
       document.head.appendChild(style)
     }
@@ -840,7 +844,7 @@ window.__ModuleLoader__.load({
               name: 'plugins.tab',
               id: TAB_ID,
               order: 90,
-              label: '🛡 兼容状态',
+              label: '兼容',
             }, GuardOverviewTab))
           } catch { /* ignore if slot unavailable */ }
 
