@@ -9,7 +9,8 @@ import path from 'node:path'
 import { detectAsarPath } from './asar.js'
 import { addReleaseAgeExclude, runFullAudit } from './checker.js'
 import { runSelfCheck } from './selfcheck.js'
-import { readJsonSafe, saveGuardState, writeJsonAtomic } from './storage.js'
+import { compareSemver, evaluateUnmetRequirements } from './semver.js'
+import { loadGuardState, readJsonSafe, saveGuardState, writeJsonAtomic } from './storage.js'
 
 /**
  * 自动探测本机 DSH 内置的 node 与 pnpm.mjs（兼容 Windows / macOS / Linux）
@@ -187,6 +188,200 @@ let activeRestoreJob = {
 
 export function getRestoreJobStatus() {
   return { ...activeRestoreJob }
+}
+
+/**
+ * 检查已安装的 npm 第三方插件在 npm 官方源上是否有新版本（特别是新版声明仍低于当前 DSH、被官方更新器拦截的跨版更新）
+ */
+export async function checkCrossVersionUpdates({
+  profileDir,
+  guardDir,
+  hostContext = null,
+  fetchImpl = fetch,
+}) {
+  const selfCheck = runSelfCheck({ profileDir, hostContext })
+  let state = loadGuardState(guardDir)
+  if (!state.plugins || state.plugins.length === 0 || !state.lastDshVersion) {
+    state = await runFullAudit({ profileDir, guardDir, selfCheck, hostContext, writeChanges: false })
+  }
+  const runtimeVersion = selfCheck.runtimeVersion || state.lastDshVersion || '0.0.0'
+  const npmPlugins = (state.plugins || []).filter(p => {
+    const src = String(p.source || '')
+    return !src.startsWith('github:') && !src.startsWith('git+') && !src.startsWith('https://') && !src.startsWith('file:')
+  })
+
+  const found = {}
+  const concurrency = 6
+  let cursor = 0
+
+  async function worker() {
+    while (cursor < npmPlugins.length) {
+      const p = npmPlugins[cursor++]
+      try {
+        const url = `https://registry.npmjs.org/${encodeURIComponent(p.id)}/latest`
+        const res = await fetchImpl(url, {
+          headers: { Accept: 'application/json', 'User-Agent': 'dsh-plugin-guard' },
+          signal: AbortSignal.timeout(8000),
+        })
+        if (!res.ok) continue
+        const meta = await res.json()
+        const latest = typeof meta?.version === 'string' ? meta.version.trim() : null
+        if (!latest || compareSemver(latest, p.version) <= 0) continue
+
+        const unmet = evaluateUnmetRequirements(meta, runtimeVersion)
+        const blockedByOfficial = Object.keys(unmet).length > 0
+        const declared = meta?.engines?.dsh
+          ? `engines.dsh: ${meta.engines.dsh}`
+          : Object.keys(meta?.peerDependencies || {}).some(k => k === '@deepseek-ai/dsh' || k.startsWith('@deepseek-ai/dsh-'))
+          ? 'peerDependencies 限定'
+          : '无版本上限'
+
+        found[p.id] = {
+          current: p.version,
+          latest,
+          declared,
+          blockedByOfficial,
+          checkedAt: new Date().toISOString(),
+        }
+      } catch { /* ignore individual registry timeout */ }
+    }
+  }
+
+  await Promise.all(Array.from({ length: Math.min(concurrency, npmPlugins.length) }, () => worker()))
+
+  state.updates = found
+  state.plugins = (state.plugins || []).map(p => ({
+    ...p,
+    availableUpdate: found[p.id] || null,
+  }))
+  saveGuardState(guardDir, state)
+
+  const totalUpdates = Object.keys(found).length
+  const crossBlockedCount = Object.values(found).filter(u => u.blockedByOfficial).length
+  return {
+    checkedCount: npmPlugins.length,
+    totalUpdates,
+    crossBlockedCount,
+    updates: found,
+    state,
+  }
+}
+
+/**
+ * 跨版更新单个插件到指定版本（或回退到更新前版本）：
+ * 绕过官方更新器的版本号硬拦与 24h 观察期，记录上一版本供随时回退，装完立刻体检并自动续签新版通行证。
+ */
+export async function updatePluginToVersion({
+  profileDir,
+  guardDir,
+  pkgName,
+  targetVersion = 'latest',
+  hostContext = null,
+  isRollback = false,
+}) {
+  const name = String(pkgName || '').trim()
+  if (!name) throw new Error('缺少插件名')
+
+  const pkgDir = path.join(profileDir, 'node_modules', ...name.split('/'))
+  const beforeManifest = readJsonSafe(path.join(pkgDir, 'package.json'), null)
+  const fromVersion = beforeManifest?.version || null
+
+  const ver = String(targetVersion || 'latest').trim()
+  const spec = `${name}@${ver}`
+  if (ver !== 'latest') {
+    try { addReleaseAgeExclude(profileDir, spec) } catch { /* ignore */ }
+  }
+
+  const bundled = detectBundledPnpm()
+  await runPnpmAdd({ profileDir, spec, bundled })
+  ensureBundleEnabledInManifest(profileDir, name)
+
+  const afterManifest = readJsonSafe(path.join(pkgDir, 'package.json'), null)
+  const toVersion = afterManifest?.version || ver
+
+  const curState = loadGuardState(guardDir)
+  curState.previousVersions = curState.previousVersions || {}
+  if (isRollback) {
+    delete curState.previousVersions[name]
+  } else if (fromVersion && fromVersion !== toVersion) {
+    curState.previousVersions[name] = {
+      version: fromVersion,
+      updatedAt: new Date().toISOString(),
+    }
+  }
+  if (curState.updates?.[name] && curState.updates[name].latest === toVersion) {
+    delete curState.updates[name]
+  }
+  saveGuardState(guardDir, curState)
+
+  const selfCheck = runSelfCheck({ profileDir, hostContext })
+  const state = await runFullAudit({ profileDir, guardDir, selfCheck, hostContext, writeChanges: true })
+  state.pendingRestart = true
+  saveGuardState(guardDir, state)
+
+  return { pkgName: name, fromVersion, toVersion, isRollback, state }
+}
+
+/**
+ * 一键批量跨版更新全部被官方更新器拦截的插件（支持前端实时进度轮询 + 每项自动记录回退版本）
+ */
+export function startBatchCrossUpdateJob({ profileDir, guardDir, items, hostContext = null }) {
+  if (activeRestoreJob.running) {
+    throw new Error('当前已有安装或更新任务正在运行，请等待完成。')
+  }
+  const list = Array.isArray(items) ? items.filter(it => it && it.id && it.version) : []
+  if (list.length === 0) {
+    throw new Error('没有需要跨版更新的插件。')
+  }
+
+  activeRestoreJob = {
+    running: true,
+    total: list.length,
+    done: 0,
+    current: null,
+    succeeded: [],
+    failed: [],
+    startedAt: new Date().toISOString(),
+    finishedAt: null,
+    summary: null,
+  }
+
+  ;(async () => {
+    try {
+      for (const item of list) {
+        const spec = `${item.id}@${item.version}`
+        activeRestoreJob.current = `正在跨版更新 ${spec}`
+        try {
+          await updatePluginToVersion({
+            profileDir,
+            guardDir,
+            pkgName: item.id,
+            targetVersion: item.version,
+            hostContext,
+            isRollback: false,
+          })
+          activeRestoreJob.succeeded.push({ name: item.id, spec })
+        } catch (err) {
+          activeRestoreJob.failed.push({
+            name: item.id,
+            spec,
+            error: err instanceof Error ? err.message : String(err),
+          })
+        }
+        activeRestoreJob.done++
+      }
+
+      activeRestoreJob.summary = `跨版更新完成：成功 ${activeRestoreJob.succeeded.length}/${activeRestoreJob.total} 个，失败 ${activeRestoreJob.failed.length} 个（已自动续签新版通行证并保留旧版回退记录）。请点击「立即重启」生效。`
+    } catch (err) {
+      activeRestoreJob.summary = `跨版更新过程出现异常：${err instanceof Error ? err.message : String(err)}`
+    } finally {
+      activeRestoreJob.current = null
+      activeRestoreJob.running = false
+      activeRestoreJob.finishedAt = new Date().toISOString()
+    }
+  })()
+
+  return getRestoreJobStatus()
 }
 
 export function startBatchRestoreJob({ profileDir, guardDir, items, hostContext }) {

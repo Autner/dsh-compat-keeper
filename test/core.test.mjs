@@ -14,9 +14,10 @@ import {
   parsePluginsMarkdown,
   pausePluginManual,
   runFullAudit,
+  syncCompatibilityFile,
 } from '../src/core/checker.js'
 import { DEFAULT_GITHUB_OAUTH_CLIENT_ID } from '../src/core/github.js'
-import { detectBundledPnpm, normalizeRestoreSpec } from '../src/core/installer.js'
+import { checkCrossVersionUpdates, detectBundledPnpm, normalizeRestoreSpec } from '../src/core/installer.js'
 import { buildLinuxRestartScript, buildMacRestartScript, buildWindowsRestartBatch } from '../src/host/restart.js'
 import { runSelfCheck } from '../src/core/selfcheck.js'
 import { evaluateUnmetRequirements, isExactSemver, satisfiesRange } from '../src/core/semver.js'
@@ -302,6 +303,58 @@ test('cross-platform restart builders cover Windows, macOS, and Linux cleanly', 
   assert.ok(linuxScript.includes("nohup '/opt/DeepSeek Harness/deepseek-harness'"))
 
   assert.equal(DEFAULT_GITHUB_OAUTH_CLIENT_ID, 'Ov23licJ9ibVWVnjBDBM')
+})
+
+test('cross-version update checker detects blocked updates and syncCompatibilityFile cleans stale old-version exemptions', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dpg-xupd-'))
+  const profileDir = path.join(tmp, 'profiles', 'desktop')
+  const guardDir = path.join(tmp, 'plugin-guard')
+  fs.mkdirSync(path.join(profileDir, 'node_modules', 'demo-old'), { recursive: true })
+  fs.mkdirSync(path.join(profileDir, 'node_modules', 'demo-native-upd'), { recursive: true })
+
+  fs.writeFileSync(path.join(profileDir, 'package.json'), JSON.stringify({
+    name: 'dsh-profile-desktop',
+    dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', 'demo-old', 'demo-native-upd'] } },
+    dependencies: { 'demo-old': '^1.3.0', 'demo-native-upd': '^2.0.0' },
+  }))
+  fs.writeFileSync(path.join(profileDir, 'node_modules', 'demo-old', 'package.json'), JSON.stringify({
+    name: 'demo-old',
+    version: '1.3.0',
+    engines: { dsh: '>=0.2.0 <0.3.1' },
+  }))
+  fs.writeFileSync(path.join(profileDir, 'node_modules', 'demo-native-upd', 'package.json'), JSON.stringify({
+    name: 'demo-native-upd',
+    version: '2.0.0',
+  }))
+
+  const mockFetch = async url => {
+    if (url.includes('demo-old')) {
+      return { ok: true, json: async () => ({ version: '1.3.1', engines: { dsh: '>=0.2.0 <0.3.1' } }) }
+    }
+    if (url.includes('demo-native-upd')) {
+      return { ok: true, json: async () => ({ version: '2.1.0' }) }
+    }
+    return { ok: false, status: 404 }
+  }
+
+  try {
+    const res = await checkCrossVersionUpdates({ profileDir, guardDir, fetchImpl: mockFetch })
+    assert.equal(res.checkedCount, 2)
+    assert.equal(res.totalUpdates, 2)
+    assert.equal(res.crossBlockedCount, 1)
+    assert.equal(res.updates['demo-old'].latest, '1.3.1')
+    assert.equal(res.updates['demo-old'].blockedByOfficial, true)
+    assert.equal(res.updates['demo-native-upd'].latest, '2.1.0')
+    assert.equal(res.updates['demo-native-upd'].blockedByOfficial, false)
+
+    // Verify syncCompatibilityFile replaces old 1.3.0 exemption with 1.3.1 cleanly
+    syncCompatibilityFile(profileDir, '0.4.0-rc.1', ['demo-old@1.3.0'], [])
+    assert.deepEqual(readJsonSafe(path.join(profileDir, 'compatibility.json')), { 'demo-old@1.3.0': ['0.4.0-rc.1'] })
+    syncCompatibilityFile(profileDir, '0.4.0-rc.1', ['demo-old@1.3.1'], [])
+    assert.deepEqual(readJsonSafe(path.join(profileDir, 'compatibility.json')), { 'demo-old@1.3.1': ['0.4.0-rc.1'] })
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
 })
 
 test('client.js has valid JavaScript syntax', () => {

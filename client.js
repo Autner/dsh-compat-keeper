@@ -403,30 +403,78 @@ window.__ModuleLoader__.load({
         } catch (e) { setMsg(e.message) }
       }
 
+      const onCrossUpdate = async () => {
+        if (!item.availableUpdate?.latest) return
+        setBusy(true); setMsg(`正在跨版更新到 v${item.availableUpdate.latest}（已自动记录旧版以备回退）…`)
+        try {
+          const r = await apiCall('POST', '/update-plugin', { id: item.id, version: item.availableUpdate.latest })
+          cachedState = r.state
+          notifyListeners()
+          setMsg(`已更新至 v${r.toVersion} 并自动续签通行证，点击右下角「立即重启」生效。`)
+        } catch (e) { setMsg(`更新失败：${e.message}`) } finally { setBusy(false) }
+      }
+
+      const onRollback = async () => {
+        if (!item.previousVersion) return
+        setBusy(true); setMsg(`正在回退到上一版本 v${item.previousVersion}…`)
+        try {
+          const r = await apiCall('POST', '/update-plugin', { id: item.id, version: item.previousVersion, rollback: true })
+          cachedState = r.state
+          notifyListeners()
+          setMsg(`已回退至 v${r.toVersion}，点击右下角「立即重启」生效。`)
+        } catch (e) { setMsg(`回退失败：${e.message}`) } finally { setBusy(false) }
+      }
+
+      const extraBtns = []
+      if (!scFailed && item.availableUpdate?.latest) {
+        extraBtns.push(
+          h('button', { key: 'upd', className: 'dpg-btn primary sm', disabled: busy, onClick: onCrossUpdate },
+            item.availableUpdate.blockedByOfficial
+              ? `⬆ 跨版更新到 v${item.availableUpdate.latest}`
+              : `⬆ 更新到 v${item.availableUpdate.latest}`
+          )
+        )
+      }
+      if (!scFailed && item.previousVersion) {
+        extraBtns.push(
+          h('button', { key: 'rb', className: 'dpg-btn amber sm', disabled: busy, onClick: onRollback }, `↩ 回退到 v${item.previousVersion}`)
+        )
+      }
+
       return h('div', { className: `dpg-card ${cardCls}`, style: { marginTop: '14px' } },
         h('div', { className: 'dpg-row', style: { marginBottom: '6px' } },
           h('strong', null, heading),
           h('span', { style: { fontSize: '11px', opacity: 0.75 } }, `声明：${item.declared}`)
         ),
         h('div', { style: { fontSize: '12.5px', marginBottom: '10px', opacity: 0.9 } }, item.reason),
+        item.availableUpdate
+          ? h('div', { style: { fontSize: '12px', marginBottom: '10px', color: '#1d4ed8' } },
+              `检测到新版本 v${item.availableUpdate.latest}（新版声明：${item.availableUpdate.declared}${item.availableUpdate.blockedByOfficial ? '，官方更新器已拦截，可在此跨版更新并自动续签通行证' : ''}）。`
+            )
+          : null,
         h('div', { className: 'dpg-actions' },
           scFailed
             ? h('span', { style: { fontSize: '12px', color: '#dc2626' } }, '插件守护自检未通过，已锁定修改。')
             : item.status === 'paused'
             ? [
+                ...extraBtns,
                 h('button', { key: 'res', className: 'dpg-btn primary sm', disabled: busy, onClick: onResume }, '↻ 重新体检并恢复'),
                 h('button', { key: 'ai', className: 'dpg-btn sm', onClick: onCopyBrief }, '📋 复制给 AI 的修复诊断'),
               ]
             : item.status === 'issue'
             ? [
+                ...extraBtns,
                 h('button', { key: 'pau', className: 'dpg-btn danger sm', disabled: busy, onClick: onPause }, '⏸ 暂停此插件'),
                 h('button', { key: 'ai', className: 'dpg-btn primary sm', onClick: onCopyBrief }, '📋 复制给 AI 的修复诊断'),
               ]
             : item.status === 'bridged'
             ? [
+                ...extraBtns,
                 h('button', { key: 'pau', className: 'dpg-btn danger sm', disabled: busy, onClick: onPause }, '⏸ 用着有小 bug，先暂停'),
                 h('button', { key: 'ai', className: 'dpg-btn sm', onClick: onCopyBrief }, '📋 复制诊断信息'),
               ]
+            : extraBtns.length > 0
+            ? extraBtns
             : h('span', { style: { fontSize: '12px', opacity: 0.8 } }, '版本完全匹配，无需干预。')
         ),
         msg ? h('div', { style: { marginTop: '8px', fontSize: '12px', fontWeight: 600 } }, msg) : null
@@ -667,7 +715,50 @@ window.__ModuleLoader__.load({
           const r = await apiCall('POST', '/install-exact', { spec: exactSpec })
           setExactSpec('')
           setPanel(null)
+          await refreshState()
           setNotice(r.note)
+        } catch (e) { setNotice(e.message) } finally { setBusy(false) }
+      }
+
+      const handleCheckUpdates = async () => {
+        setBusy(true); setNotice('正在向 npm 查询全部第三方插件的最新版本…')
+        try {
+          const r = await apiCall('POST', '/check-updates')
+          cachedState = r.state
+          notifyListeners()
+          if (r.totalUpdates === 0) {
+            setNotice(`检查完成（共核对 ${r.checkedCount} 个 npm 插件）：当前全部已是最新版本。`)
+          } else {
+            setNotice(`发现 ${r.totalUpdates} 个可更新插件（其中 ${r.crossBlockedCount} 个新版声明仍旧、被官方更新器拦住），可直接跨版一键更新（自动续签通行证且支持一键回退）。`)
+          }
+        } catch (e) { setNotice(`检查更新失败：${e.message}`) } finally { setBusy(false) }
+      }
+
+      const handleUpdateOne = async (id, version, rollback = false) => {
+        setBusy(true); setNotice(rollback ? `正在将 ${id} 回退到 v${version}…` : `正在跨版更新 ${id} 到 v${version}（自动体检并续签通行证）…`)
+        try {
+          const r = await apiCall('POST', '/update-plugin', { id, version, rollback })
+          cachedState = r.state
+          notifyListeners()
+          setNotice(
+            rollback
+              ? `已将 ${id} 回退到 v${r.toVersion}，请点击「立即重启」生效。`
+              : `已将 ${id} 更新至 v${r.toVersion}（原 v${r.fromVersion || '?'} 可随时一键回退），并已完成体检续签。请点击「立即重启」生效。`
+          )
+        } catch (e) { setNotice(`${rollback ? '回退' : '更新'}失败：${e.message}`) } finally { setBusy(false) }
+      }
+
+      const updatablePlugins = plugins.filter(p => p.availableUpdate && p.availableUpdate.latest)
+      const crossBlockedUpdates = updatablePlugins.filter(p => p.availableUpdate.blockedByOfficial)
+
+      const handleUpdateAllCross = async () => {
+        if (updatablePlugins.length === 0) return
+        setBusy(true); setNotice('')
+        try {
+          const items = updatablePlugins.map(p => ({ id: p.id, version: p.availableUpdate.latest }))
+          const job = await apiCall('POST', '/update-all-cross', { items })
+          setRestoreJob(job)
+          setNotice(`已开始批量跨版更新 ${job.total} 个插件（自动记录旧版以备回退）…`)
         } catch (e) { setNotice(e.message) } finally { setBusy(false) }
       }
 
@@ -943,19 +1034,56 @@ window.__ModuleLoader__.load({
             h('button', { className: `dpg-kpi ${filter === 'native' ? 'active' : ''}`, onClick: () => setFilter('native') }, `🟢 原生兼容 (${counts.native})`)
           ),
           h('div', { className: 'dpg-actions' },
+            h('button', { className: 'dpg-btn primary sm', disabled: busy || restoreJob?.running, onClick: handleCheckUpdates }, '🔍 检查跨版更新'),
             h('button', { className: 'dpg-btn sm', onClick: () => { setPulledInfo(null); setPanel(panel === 'pluginsMd' ? null : 'pluginsMd') } }, '📄 查看 plugins.md'),
             h('button', { className: 'dpg-btn sm', onClick: () => setPanel(panel === 'exact' ? null : 'exact') }, '⚡ 跳过 24h 安装新版')
           )
         ),
+
+        // 跨版更新提示条与实时进度条（独立显示在列表上方）
+        updatablePlugins.length > 0 ? h('div', { className: 'dpg-card amber' },
+          h('div', { className: 'dpg-row' },
+            h('div', null,
+              h('strong', null, `⬆ 发现 ${updatablePlugins.length} 个插件有新版本${crossBlockedUpdates.length > 0 ? `（其中 ${crossBlockedUpdates.length} 个因版本声明过旧被官方更新器拦截）` : ''}`),
+              h('div', { style: { fontSize: '12px', opacity: 0.85, marginTop: '2px' } },
+                updatablePlugins.map(p => `${p.id} ${p.version} → ${p.availableUpdate.latest}`).join(' · ')
+              )
+            ),
+            h('div', { className: 'dpg-actions' },
+              h('button', {
+                className: 'dpg-btn primary sm',
+                disabled: busy || restoreJob?.running || !scOk,
+                onClick: handleUpdateAllCross,
+              }, restoreJob?.running ? `⏳ 更新中 (${restoreJob.done}/${restoreJob.total})…` : `⬆ 一键跨版更新全部 (${updatablePlugins.length})`)
+            )
+          )
+        ) : null,
+
+        restoreJob && panel !== 'pluginsMd' ? h('div', { className: `dpg-card ${restoreJob.running ? 'amber' : 'green'}` },
+          h('div', { className: 'dpg-row' },
+            h('strong', null, restoreJob.running
+              ? `任务进行中 (${restoreJob.done}/${restoreJob.total})：${restoreJob.current || ''}`
+              : (restoreJob.summary || '任务已完成')
+            ),
+            !restoreJob.running && restoreJob.succeeded?.length > 0
+              ? h('button', { className: 'dpg-btn primary sm', onClick: handleRestart }, '⚡ 立即重启生效')
+              : null
+          ),
+          restoreJob.failed?.length > 0
+            ? h('div', { style: { fontSize: '12px', color: '#dc2626', marginTop: '6px' } },
+                `失败（${restoreJob.failed.length} 个）：${restoreJob.failed.map(f => `${f.name}(${f.error})`).join('；')}`
+              )
+            : null
+        ) : null,
 
         // 4. 插件三色总览表
         h('table', { className: 'dpg-table' },
           h('thead', null,
             h('tr', null,
               h('th', { style: { width: '115px' } }, '状态标记'),
-              h('th', { style: { width: '240px' } }, '插件名称 / 版本'),
+              h('th', { style: { width: '250px' } }, '插件名称 / 版本'),
               h('th', null, '体检结果与说明'),
-              h('th', { style: { width: '190px', textAlign: 'right' } }, '操作')
+              h('th', { style: { width: '235px', textAlign: 'right' } }, '操作')
             )
           ),
           h('tbody', null,
@@ -975,10 +1103,20 @@ window.__ModuleLoader__.load({
                     style: { fontWeight: 600, cursor: openPackage ? 'pointer' : 'default' },
                     onClick: () => { if (typeof openPackage === 'function') openPackage(p.id) },
                   }, p.id),
-                  h('div', { style: { fontSize: '11.5px', opacity: 0.7 } }, `v${p.version} · ${p.declared}`)
+                  h('div', { style: { fontSize: '11.5px', opacity: 0.72 } },
+                    `v${p.version} · ${p.declared}`,
+                    p.availableUpdate
+                      ? h('span', { className: 'dpg-badge blue', style: { marginLeft: '6px', padding: '0 6px', fontSize: '10.5px' } }, `⬆ v${p.availableUpdate.latest}`)
+                      : null
+                  )
                 ),
                 h('td', null,
                   h('div', null, p.reason),
+                  p.availableUpdate
+                    ? h('div', { style: { fontSize: '11.5px', color: '#1d4ed8', marginTop: '3px' } },
+                        `新版 v${p.availableUpdate.latest}（${p.availableUpdate.declared}${p.availableUpdate.blockedByOfficial ? ' · 官方已拦截，可跨版更新' : ''}）`
+                      )
+                    : null,
                   p.runtimeErrorCount > 0
                     ? h('div', { style: { fontSize: '11.5px', color: '#dc2626', marginTop: '3px' } }, `黑匣子记录 ${p.runtimeErrorCount} 次运行报错：${p.lastRuntimeError}`)
                     : null
@@ -987,22 +1125,43 @@ window.__ModuleLoader__.load({
                   h('div', { className: 'dpg-actions', style: { justifyContent: 'flex-end' } },
                     !scOk
                       ? h('span', { style: { fontSize: '11.5px', opacity: 0.6 } }, '自检锁定')
-                      : p.status === 'paused'
-                      ? [
-                          h('button', { key: 'r', className: 'dpg-btn sm', disabled: busy, onClick: () => handleResume(p.id) }, '恢复'),
-                          h('button', { key: 'a', className: 'dpg-btn sm', onClick: () => handleOpenBrief(p.id) }, 'AI 诊断'),
+                      : [
+                          p.availableUpdate
+                            ? h('button', {
+                                key: 'u',
+                                className: 'dpg-btn primary sm',
+                                disabled: busy || restoreJob?.running,
+                                onClick: () => handleUpdateOne(p.id, p.availableUpdate.latest, false),
+                              }, p.availableUpdate.blockedByOfficial ? `跨版更新` : `更新`)
+                            : null,
+                          p.previousVersion
+                            ? h('button', {
+                                key: 'rb',
+                                className: 'dpg-btn amber sm',
+                                disabled: busy || restoreJob?.running,
+                                onClick: () => handleUpdateOne(p.id, p.previousVersion, true),
+                              }, `↩ v${p.previousVersion}`)
+                            : null,
+                          ...(p.status === 'paused'
+                            ? [
+                                h('button', { key: 'r', className: 'dpg-btn sm', disabled: busy, onClick: () => handleResume(p.id) }, '恢复'),
+                                h('button', { key: 'a', className: 'dpg-btn sm', onClick: () => handleOpenBrief(p.id) }, 'AI 诊断'),
+                              ]
+                            : p.status === 'issue'
+                            ? [
+                                h('button', { key: 'p', className: 'dpg-btn danger sm', disabled: busy, onClick: () => handlePause(p.id) }, '暂停'),
+                                h('button', { key: 'a', className: 'dpg-btn primary sm', onClick: () => handleOpenBrief(p.id) }, 'AI 诊断'),
+                              ]
+                            : p.status === 'bridged'
+                            ? [
+                                h('button', { key: 'p', className: 'dpg-btn amber sm', disabled: busy, onClick: () => handlePause(p.id) }, '暂停'),
+                                h('button', { key: 'a', className: 'dpg-btn sm', onClick: () => handleOpenBrief(p.id) }, '诊断'),
+                              ]
+                            : (!p.availableUpdate && !p.previousVersion
+                              ? [h('span', { key: 'ok', style: { fontSize: '11.5px', opacity: 0.55 } }, '正常')]
+                              : [])
+                          ),
                         ]
-                      : p.status === 'issue'
-                      ? [
-                          h('button', { key: 'p', className: 'dpg-btn danger sm', disabled: busy, onClick: () => handlePause(p.id) }, '暂停'),
-                          h('button', { key: 'a', className: 'dpg-btn primary sm', onClick: () => handleOpenBrief(p.id) }, 'AI 诊断'),
-                        ]
-                      : p.status === 'bridged'
-                      ? [
-                          h('button', { key: 'p', className: 'dpg-btn amber sm', disabled: busy, onClick: () => handlePause(p.id) }, '暂停'),
-                          h('button', { key: 'a', className: 'dpg-btn sm', onClick: () => handleOpenBrief(p.id) }, '诊断'),
-                        ]
-                      : h('span', { style: { fontSize: '11.5px', opacity: 0.55 } }, '正常')
                   )
                 )
               )

@@ -23,9 +23,12 @@ import {
   verifyGithubToken,
 } from '../core/github.js'
 import {
+  checkCrossVersionUpdates,
   getRestoreJobStatus,
   installSinglePlugin,
+  startBatchCrossUpdateJob,
   startBatchRestoreJob,
+  updatePluginToVersion,
 } from '../core/installer.js'
 import { runSelfCheck } from '../core/selfcheck.js'
 import {
@@ -202,6 +205,86 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
           return ok({ brief: state.selfCheck?.brief || '当前自检正常。' })
         }
         return ok({ brief: buildPluginBrief(state, id) })
+      },
+    },
+    {
+      path: `${ROUTE_PREFIX}/check-updates`,
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: async () => {
+        try {
+          const res = await checkCrossVersionUpdates({ profileDir, guardDir, hostContext: ctx })
+          const auth = loadGithubAuth(guardDir)
+          return ok({
+            checkedCount: res.checkedCount,
+            totalUpdates: res.totalUpdates,
+            crossBlockedCount: res.crossBlockedCount,
+            updates: res.updates,
+            state: {
+              ...res.state,
+              pluginsMd: readPluginsMdFile(guardDir),
+              github: sanitizeGithubStatus(auth, guardDir),
+            },
+          })
+        } catch (err) {
+          return fail('check-updates-failed', err instanceof Error ? err.message : String(err))
+        }
+      },
+    },
+    {
+      path: `${ROUTE_PREFIX}/update-plugin`,
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: async request => {
+        const body = await readBody(request)
+        const id = typeof body.id === 'string' ? body.id.trim() : ''
+        const version = typeof body.version === 'string' && body.version.trim() ? body.version.trim() : 'latest'
+        const rollback = body.rollback === true
+        if (!id) return fail('invalid-input', '缺少插件名 id')
+        const selfCheck = runSelfCheck({ profileDir, hostContext: ctx })
+        if (!selfCheck.ok) return fail('selfcheck-locked', '本插件自检未通过，已锁定安装操作')
+        try {
+          const res = await updatePluginToVersion({
+            profileDir,
+            guardDir,
+            pkgName: id,
+            targetVersion: version,
+            hostContext: ctx,
+            isRollback: rollback,
+          })
+          const auth = loadGithubAuth(guardDir)
+          return ok({
+            ...res,
+            state: {
+              ...res.state,
+              pluginsMd: readPluginsMdFile(guardDir),
+              github: sanitizeGithubStatus(auth, guardDir),
+            },
+          })
+        } catch (err) {
+          return fail('update-plugin-failed', err instanceof Error ? err.message : String(err))
+        }
+      },
+    },
+    {
+      path: `${ROUTE_PREFIX}/update-all-cross`,
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: async request => {
+        const body = await readBody(request)
+        const selfCheck = runSelfCheck({ profileDir, hostContext: ctx })
+        if (!selfCheck.ok) return fail('selfcheck-locked', '本插件自检未通过，已锁定安装操作')
+        try {
+          let items = Array.isArray(body.items) ? body.items : null
+          if (!items) {
+            const st = loadGuardState(guardDir)
+            items = Object.entries(st.updates || {}).map(([id, info]) => ({ id, version: info.latest }))
+          }
+          const job = startBatchCrossUpdateJob({ profileDir, guardDir, items, hostContext: ctx })
+          return ok(job)
+        } catch (err) {
+          return fail('update-all-cross-failed', err instanceof Error ? err.message : String(err))
+        }
       },
     },
     {

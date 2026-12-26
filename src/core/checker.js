@@ -286,10 +286,18 @@ export function parsePluginsMarkdown(mdText) {
   return items
 }
 
+function pkgNameFromCompatKey(compatKey) {
+  if (typeof compatKey !== 'string') return null
+  const idx = compatKey.lastIndexOf('@')
+  if (idx <= 0) return null
+  return compatKey.slice(0, idx)
+}
+
 /**
  * 读取/修改 compatibility.json（带备份 + 原子写）
+ * 当为某插件新版本写入当前 DSH 通行证时，同时自动清理同一插件旧版本的残留通行证。
  */
-function syncCompatibilityFile(profileDir, runtimeVersion, desiredBridgedKeys, removeKeys) {
+export function syncCompatibilityFile(profileDir, runtimeVersion, desiredBridgedKeys, removeKeys) {
   const compatPath = path.join(profileDir, 'compatibility.json')
   const current = readJsonSafe(compatPath, {}) || {}
   const next = {}
@@ -298,6 +306,22 @@ function syncCompatibilityFile(profileDir, runtimeVersion, desiredBridgedKeys, r
 
   for (const [k, v] of Object.entries(current)) {
     if (Array.isArray(v)) next[k] = [...v]
+  }
+
+  const desiredSet = new Set(desiredBridgedKeys)
+  const desiredPkgs = new Set(desiredBridgedKeys.map(pkgNameFromCompatKey).filter(Boolean))
+
+  // 0. 若某插件升级到了新版本（例如 1.3.0 -> 1.3.1），自动清理旧版本在当前 DSH 下的残留通行证
+  for (const existingKey of Object.keys(next)) {
+    if (desiredSet.has(existingKey)) continue
+    const pkg = pkgNameFromCompatKey(existingKey)
+    if (!pkg || !desiredPkgs.has(pkg)) continue
+    const filtered = next[existingKey].filter(v => v !== runtimeVersion)
+    if (filtered.length !== next[existingKey].length) {
+      changed = true
+      if (filtered.length === 0) delete next[existingKey]
+      else next[existingKey] = filtered
+    }
   }
 
   // 1. 为每个通过体检的跨版插件写入当前精确 DSH 版本通行证
@@ -421,6 +445,8 @@ export async function runFullAudit({
 
   const quarantine = { ...(prevState.quarantine || {}) }
   const runtimeErrors = { ...(prevState.runtimeErrors || {}) }
+  const updates = { ...(prevState.updates || {}) }
+  const previousVersions = { ...(prevState.previousVersions || {}) }
 
   // 收集当前运行时预设异常（如在宿主内且 agentPresets 可用，使用 ctx.get 安全读取）
   const brokenPresets = []
@@ -548,6 +574,13 @@ export async function runFullAudit({
     }
 
     const rtErr = runtimeErrors[name] || null
+    // 若磁盘上已经更新到了检测到的最新版本，则自动清除该插件的待更新提醒
+    if (updates[name] && updates[name].latest === installedVer) {
+      delete updates[name]
+    }
+    const prevRec = previousVersions[name]
+    const previousVersion = prevRec?.version && prevRec.version !== installedVer ? prevRec.version : null
+
     pluginResults.push({
       id: name,
       version: installedVer,
@@ -561,6 +594,8 @@ export async function runFullAudit({
       missingModules,
       missingServices,
       renameHints,
+      availableUpdate: updates[name] || null,
+      previousVersion,
       runtimeErrorCount: rtErr?.count || 0,
       lastRuntimeError: rtErr?.lastMessage || null,
     })
@@ -607,6 +642,8 @@ export async function runFullAudit({
     pendingRestartCount: newlyGranted || prevState.pendingRestartCount || 0,
     quarantine,
     runtimeErrors,
+    updates,
+    previousVersions,
     plugins: pluginResults,
     presets: brokenPresets,
   }
