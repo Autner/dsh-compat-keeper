@@ -63,17 +63,18 @@ export function scheduleDesktopRestart() {
     const { batchFilePath, batchContent } = buildWindowsRestartBatch(exe)
     fs.writeFileSync(batchFilePath, batchContent, 'utf8')
 
-    // 优先通过 WMI Win32_Process.Create 脱离父进程树/Job 对象派发 cmd.exe /c（用 -EncodedCommand 彻底避免引号转义）
+    // 通过非 detached 的 powershell 调用 WMI Win32_Process.Create 派发 cmd.exe /c（WMI 子进程天然脱离 Electron 进程树/Job；
+    // 注意：Windows PowerShell 5.1 在 detached: true + windowsHide: true 下会直接空退出，因此这里必须用 detached: false + -NonInteractive）
     const cmdExe = resolveCmdExe()
     const psExe = resolvePowerShellExe()
     const escapedCmd = cmdExe.replace(/'/g, "''")
     const escapedBat = batchFilePath.replace(/'/g, "''")
-    const wmiOneLiner = `$c = '"' + '${escapedCmd}' + '" /d /c "' + '${escapedBat}' + '"'; Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $c } | Out-Null`
+    const wmiOneLiner = `$c = '"' + '${escapedCmd}' + '" /d /c "' + '${escapedBat}' + '"'; $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $c }; if ($r.ReturnValue -ne 0) { exit 1 }`
     const encoded = Buffer.from(wmiOneLiner, 'utf16le').toString('base64')
 
     try {
-      const child = spawn(psExe, ['-NoProfile', '-WindowStyle', 'Hidden', '-EncodedCommand', encoded], {
-        detached: true,
+      const child = spawn(psExe, ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand', encoded], {
+        detached: false,
         stdio: 'ignore',
         windowsHide: true,
       })
