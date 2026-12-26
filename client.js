@@ -57,6 +57,10 @@ window.__ModuleLoader__.load({
         .dpg-banner.warn{background:#fffbeb;color:#92400e;border-color:#fcd34d}
         .dpg-banner.danger{background:#fef2f2;color:#991b1b;border-color:#fca5a5}
         .dpg-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:#3b82f6;margin-left:3px}
+        .dpg-list-dot{display:inline-block;width:8px;height:8px;border-radius:50%;flex:none;margin-left:6px;box-sizing:border-box}
+        .dpg-list-dot.green{background:#10b981;opacity:.75}
+        .dpg-list-dot.amber{background:#f59e0b;box-shadow:0 0 0 3px rgba(245,158,11,.22)}
+        .dpg-list-dot.red{background:#ef4444;box-shadow:0 0 0 3px rgba(239,68,68,.24)}
         /* 修复 DSH 插件页顶栏标签过多时横向溢出遮挡右侧工具栏按钮的问题 */
         [class*="pageTabs"]:has([role="tablist"]){overflow-x:auto!important;max-width:100%!important;min-width:0!important;scrollbar-width:none}
         [class*="pageTabs"]:has([role="tablist"])::-webkit-scrollbar{display:none}
@@ -74,6 +78,107 @@ window.__ModuleLoader__.load({
       for (const fn of listeners) {
         try { fn(cachedState) } catch { /* ignore */ }
       }
+      scheduleSyncListDots()
+    }
+
+    // ===== 在「我的 → 已安装」每行插件右侧同步渲染 🟢/🟡/🔴 状态圆点 =====
+    let dotSyncTimer = null
+    function scheduleSyncListDots() {
+      if (typeof document === 'undefined') return
+      if (dotSyncTimer) return
+      dotSyncTimer = setTimeout(() => {
+        dotSyncTimer = null
+        syncInstalledListDots()
+      }, 60)
+    }
+
+    function readRowReactKey(rowEl) {
+      try {
+        for (const k of Object.keys(rowEl)) {
+          if (k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$')) {
+            let fiber = rowEl[k]
+            for (let depth = 0; depth < 4 && fiber; depth++) {
+              if (typeof fiber.key === 'string' && fiber.key.length > 0) return fiber.key
+              fiber = fiber.return
+            }
+          }
+        }
+      } catch { /* ignore */ }
+      return null
+    }
+
+    function matchPluginForRow(rowEl, labelText, plugins, byId, byDisplay) {
+      // 1. 优先读 React Fiber key（精确匹配包名，不受中英文/繁简翻译影响）
+      const rKey = readRowReactKey(rowEl)
+      if (rKey) {
+        const cleaned = rKey.replace(/^(?:bundle|pkg|package|plugin|row):/i, '')
+        if (byId.has(cleaned)) return byId.get(cleaned)
+        for (const p of plugins) {
+          if (cleaned === p.id || cleaned.endsWith(`/${p.id}`) || cleaned.startsWith(`${p.id}:`)) return p
+        }
+      }
+      // 2. 按展示文字匹配（包名或本地化标题）
+      const txt = String(labelText || '').trim()
+      if (!txt) return null
+      if (byId.has(txt)) return byId.get(txt)
+      if (byDisplay.has(txt.toLowerCase())) return byDisplay.get(txt.toLowerCase())
+      // 括号里带包名的情况，如 "上下文 (dsh-context)"
+      const paren = txt.match(/\(([^)]+)\)/)
+      if (paren && byId.has(paren[1].trim())) return byId.get(paren[1].trim())
+      return null
+    }
+
+    function syncInstalledListDots() {
+      if (typeof document === 'undefined' || !cachedState?.plugins) return
+      const plugins = cachedState.plugins
+      const byId = new Map()
+      const byDisplay = new Map()
+      for (const p of plugins) {
+        byId.set(p.id, p)
+        for (const dn of p.displayNames || []) {
+          byDisplay.set(String(dn).toLowerCase(), p)
+        }
+      }
+
+      const rows = document.querySelectorAll('[class*="entryRow"]')
+      for (const row of rows) {
+        const btn = row.querySelector('[class*="entry"]:not([class*="entryRow"]):not([class*="entryTitle"])') || row.querySelector('button')
+        const labelEl = row.querySelector('[class*="label"]')
+        if (!btn || !labelEl) continue
+
+        const matched = matchPluginForRow(row, labelEl.textContent, plugins, byId, byDisplay)
+        const existing = btn.querySelector('.dpg-list-dot')
+        if (!matched) {
+          if (existing) existing.remove()
+          continue
+        }
+
+        const cls = matched.status === 'paused' ? 'red' : matched.status === 'bridged' ? 'amber' : 'green'
+        const statusLabel = matched.status === 'paused' ? '🔴 已暂停' : matched.status === 'bridged' ? '🟡 跨版放行' : '🟢 原生兼容'
+        const tip = `${statusLabel}：${matched.reason}`
+
+        if (existing) {
+          const wantClass = `dpg-list-dot ${cls}`
+          if (existing.className !== wantClass) existing.className = wantClass
+          if (existing.title !== tip) existing.title = tip
+        } else {
+          const dot = document.createElement('span')
+          dot.className = `dpg-list-dot ${cls}`
+          dot.title = tip
+          dot.setAttribute('aria-label', statusLabel)
+          btn.appendChild(dot)
+        }
+      }
+    }
+
+    function installListDotObserver() {
+      if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return
+      if (window.__dshPluginGuardDotObs__) return
+      const obs = new MutationObserver(() => {
+        if (cachedState?.plugins) scheduleSyncListDots()
+      })
+      obs.observe(document.body || document.documentElement, { childList: true, subtree: true })
+      window.__dshPluginGuardDotObs__ = obs
     }
 
     async function apiCall(method, endpoint, body) {
@@ -835,6 +940,7 @@ window.__ModuleLoader__.load({
       apply(ctx) {
         ensureStyles()
         installClientBlackbox()
+        installListDotObserver()
         void refreshState()
 
         const mountSlots = slots => {

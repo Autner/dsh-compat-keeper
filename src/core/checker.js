@@ -72,6 +72,31 @@ function extractJsDeepseekSpecifiers(pkgDir, manifest) {
 }
 
 /**
+ * 读取插件的本地化展示名称（用于在「我的」列表行匹配并显示圆点标记）
+ */
+function extractDisplayNames(pkgDir, manifest) {
+  const names = new Set()
+  if (manifest?.dsh?.title) names.add(String(manifest.dsh.title))
+  if (manifest?.displayName) names.add(String(manifest.displayName))
+  const localeDirs = ['locale', 'locales']
+  for (const ld of localeDirs) {
+    const dir = path.join(pkgDir, ld)
+    if (!fs.existsSync(dir)) continue
+    try {
+      for (const fn of fs.readdirSync(dir)) {
+        if (!fn.endsWith('.json')) continue
+        const j = readJsonSafe(path.join(dir, fn), null)
+        if (!j || typeof j !== 'object') continue
+        for (const cand of [j.meta?.title, j.title, j.name, j.meta?.name]) {
+          if (typeof cand === 'string' && cand.trim()) names.add(cand.trim())
+        }
+      }
+    } catch { /* ignore */ }
+  }
+  return [...names]
+}
+
+/**
  * 检查某个插件的静态契约（对照当前真实 app.asar 内置模块表）
  */
 function staticContractCheck(pkgName, pkgDir, manifest, builtinPackages, userPatchText) {
@@ -408,6 +433,7 @@ export async function runFullAudit({
     pluginResults.push({
       id: name,
       version: installedVer,
+      displayNames: manifest ? extractDisplayNames(pkgDir, manifest) : [],
       declared,
       source: deps[name] || 'npm',
       status, // native | bridged | paused
