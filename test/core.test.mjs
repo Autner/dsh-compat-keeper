@@ -7,6 +7,8 @@ import test from 'node:test'
 import { hasBuiltinSpecifier, inspectDshRuntime } from '../src/core/asar.js'
 import {
   addReleaseAgeExclude,
+  buildPluginBrief,
+  collectRuntimeFiberIssues,
   extractPatchDeepseekSpecifiers,
   generatePluginsMarkdown,
   parsePluginsMarkdown,
@@ -171,6 +173,114 @@ test('bundled pnpm detector finds DSH runtime node and pnpm.mjs, and restore spe
   assert.equal(normalizeRestoreSpec({ name: '@linxin666/dsh-web-all', spec: '@linxin666/dsh-web-all' }), '@linxin666/dsh-web-all@latest')
   assert.equal(normalizeRestoreSpec({ name: 'foo', spec: 'foo@1.2.3' }), 'foo@1.2.3')
   assert.equal(normalizeRestoreSpec({ name: 'bar', spec: 'github:owner/bar' }), 'github:owner/bar')
+})
+
+test('runtime fiber inspection detects pending-deps with rename hint and failed fibers without false startup alarms', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dpg-fiber-'))
+  const profileDir = path.join(tmp, 'profiles', 'desktop')
+  const guardDir = path.join(tmp, 'plugin-guard')
+  fs.mkdirSync(path.join(profileDir, 'node_modules', 'demo-pending'), { recursive: true })
+  fs.mkdirSync(path.join(profileDir, 'node_modules', 'demo-failed'), { recursive: true })
+  fs.mkdirSync(path.join(profileDir, 'node_modules', 'demo-ok'), { recursive: true })
+
+  fs.writeFileSync(path.join(profileDir, 'package.json'), JSON.stringify({
+    name: 'dsh-profile-desktop',
+    dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', 'demo-pending', 'demo-failed', 'demo-ok'] } },
+    dependencies: { 'demo-pending': '1.0.0', 'demo-failed': '1.0.0', 'demo-ok': '1.0.0' },
+  }))
+  for (const n of ['demo-pending', 'demo-failed', 'demo-ok']) {
+    fs.writeFileSync(path.join(profileDir, 'node_modules', n, 'package.json'), JSON.stringify({ name: n, version: '1.0.0' }))
+  }
+
+  const fakeServices = { agents: {}, 'std:timer': {} }
+  const fakeHostCtx = {
+    get(key) {
+      if (key === 'loader') {
+        return {
+          entries() {
+            return [
+              {
+                id: 'demo-pending',
+                disabled: false,
+                options: { name: 'demo-pending' },
+                fiber: {
+                  state: 0, // PENDING
+                  inject: { agents: null, timer: null },
+                  _store: { agents: {} },
+                  ctx: { get: k => fakeServices[k] },
+                },
+              },
+              {
+                id: 'demo-failed',
+                disabled: false,
+                options: { name: 'demo-failed' },
+                fiber: {
+                  state: 3, // FAILED
+                  _error: new Error('Cannot read properties of undefined'),
+                },
+              },
+              {
+                id: 'demo-ok',
+                disabled: false,
+                options: { name: 'demo-ok' },
+                fiber: { state: 2 }, // ACTIVE
+              },
+            ]
+          },
+        }
+      }
+      return fakeServices[key]
+    },
+  }
+
+  try {
+    const issues = collectRuntimeFiberIssues(fakeHostCtx)
+    assert.equal(issues.get('demo-pending').phase, 'pending')
+    assert.deepEqual(issues.get('demo-pending').missingServices, ['timer'])
+    assert.deepEqual(issues.get('demo-pending').renameHints, ['timer → std:timer'])
+    assert.equal(issues.get('demo-failed').phase, 'failed')
+    assert.equal(issues.has('demo-ok'), false)
+
+    const sc = runSelfCheck({ profileDir })
+    assert.equal(sc.ok, true)
+
+    // Startup audit (inspectRuntimeFibers: false) must NOT falsely flag pending fibers
+    const startupState = await runFullAudit({
+      profileDir,
+      guardDir,
+      selfCheck: sc,
+      hostContext: fakeHostCtx,
+      writeChanges: false,
+      inspectRuntimeFibers: false,
+    })
+    assert.equal(startupState.plugins.find(p => p.id === 'demo-pending').status, 'native')
+
+    // Settled runtime audit (inspectRuntimeFibers: true) MUST flag pending & failed as issue
+    const settledState = await runFullAudit({
+      profileDir,
+      guardDir,
+      selfCheck: sc,
+      hostContext: fakeHostCtx,
+      writeChanges: false,
+      inspectRuntimeFibers: true,
+    })
+    const pendingItem = settledState.plugins.find(p => p.id === 'demo-pending')
+    const failedItem = settledState.plugins.find(p => p.id === 'demo-failed')
+    const okItem = settledState.plugins.find(p => p.id === 'demo-ok')
+    assert.equal(pendingItem.status, 'issue')
+    assert.equal(pendingItem.issueKind, 'pending-deps')
+    assert.deepEqual(pendingItem.missingServices, ['timer'])
+    assert.ok(pendingItem.reason.includes('std:timer'))
+    assert.equal(failedItem.status, 'issue')
+    assert.equal(failedItem.issueKind, 'failed')
+    assert.equal(okItem.status, 'native')
+
+    const brief = buildPluginBrief(settledState, 'demo-pending')
+    assert.ok(brief.includes('timer'))
+    assert.ok(brief.includes('std:timer'))
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
 })
 
 test('client.js has valid JavaScript syntax', () => {

@@ -15,6 +15,100 @@ import {
 
 const SELF_PKG_NAME = 'dsh-plugin-guard'
 
+function safeGetService(ctx, name) {
+  if (!ctx) return undefined
+  try {
+    if (typeof ctx.get === 'function') return ctx.get(name)
+  } catch { /* ignore */ }
+  try {
+    return ctx[name]
+  } catch {
+    return undefined
+  }
+}
+
+function pkgNameFromSpecifier(specifier) {
+  if (typeof specifier !== 'string' || !specifier.trim()) return null
+  const s = specifier.trim()
+  if (s.startsWith('@')) {
+    const parts = s.split('/')
+    return parts.length >= 2 ? `${parts[0]}/${parts[1]}` : s
+  }
+  return s.split('/')[0]
+}
+
+/**
+ * 检查运行期 Cordis Loader 的真实 Fiber 状态，识别卡在「等待依赖 (PENDING)」或「启动异常 (FAILED)」的第三方插件
+ */
+export function collectRuntimeFiberIssues(hostContext) {
+  const byPkg = new Map()
+  const loader = safeGetService(hostContext, 'loader')
+  if (!loader || typeof loader.entries !== 'function') return byPkg
+
+  let entries = []
+  try {
+    entries = [...loader.entries()]
+  } catch {
+    return byPkg
+  }
+
+  for (const entry of entries) {
+    if (!entry || entry.disabled || entry.options?.group) continue
+    const pkgName = pkgNameFromSpecifier(entry.options?.name)
+    if (!pkgName || pkgName.startsWith('@deepseek-ai/') || pkgName === SELF_PKG_NAME) continue
+    const fiber = entry.fiber
+    if (!fiber || typeof fiber.state !== 'number') continue
+
+    // Cordis FiberState: 0=PENDING, 1=LOADING, 2=ACTIVE, 3=FAILED, 4=DISPOSED, 5=UNLOADING
+    if (fiber.state === 0) {
+      const injectMap = fiber.inject && typeof fiber.inject === 'object' ? fiber.inject : {}
+      const missingServices = []
+      const renameHints = []
+      for (const svc of Object.keys(injectMap)) {
+        const hasStore = Boolean(fiber._store && fiber._store[svc])
+        const hasCtx = safeGetService(fiber.ctx, svc) !== undefined
+        if (!hasStore && !hasCtx) {
+          missingServices.push(svc)
+          // 探测常见的命名空间迁移（例如 timer -> std:timer 或反之）
+          if (!svc.includes(':') && safeGetService(hostContext, `std:${svc}`) !== undefined) {
+            renameHints.push(`${svc} → std:${svc}`)
+          } else if (svc.startsWith('std:') && safeGetService(hostContext, svc.slice(4)) !== undefined) {
+            renameHints.push(`${svc} → ${svc.slice(4)}`)
+          }
+        }
+      }
+
+      const prev = byPkg.get(pkgName)
+      if (!prev || prev.phase !== 'failed') {
+        const mergedMissing = [...new Set([...(prev?.missingServices || []), ...missingServices])]
+        const mergedHints = [...new Set([...(prev?.renameHints || []), ...renameHints])]
+        byPkg.set(pkgName, {
+          phase: 'pending',
+          entryId: entry.id || pkgName,
+          missingServices: mergedMissing,
+          renameHints: mergedHints,
+        })
+      }
+    } else if (fiber.state === 3) {
+      const errObj = fiber._error
+      const errMsg = errObj instanceof Error
+        ? errObj.message
+        : errObj
+        ? String(errObj)
+        : '插件启动阶段抛出未捕获异常'
+      byPkg.set(pkgName, {
+        phase: 'failed',
+        entryId: entry.id || pkgName,
+        error: errMsg.slice(0, 300),
+        missingServices: [],
+        renameHints: [],
+      })
+    }
+  }
+
+  return byPkg
+}
+
 /**
  * 扫描文本中引用的 @deepseek-ai/* 模块名（仅静态提取未注释、未 disabled 的行）
  */
@@ -295,6 +389,7 @@ export async function runFullAudit({
   selfCheck,
   hostContext = null,
   writeChanges = true,
+  inspectRuntimeFibers = false,
 }) {
   const prevState = loadGuardState(guardDir)
 
@@ -330,7 +425,7 @@ export async function runFullAudit({
   // 收集当前运行时预设异常（如在宿主内且 agentPresets 可用，使用 ctx.get 安全读取）
   const brokenPresets = []
   try {
-    const ap = typeof hostContext?.get === 'function' ? hostContext.get('agentPresets') : hostContext?.agentPresets
+    const ap = safeGetService(hostContext, 'agentPresets')
     if (ap && typeof ap.compositionInventory === 'function') {
       const inv = await ap.compositionInventory()
       for (const item of inv || []) {
@@ -340,6 +435,9 @@ export async function runFullAudit({
       }
     }
   } catch { /* ignore optional runtime service */ }
+
+  // 仅在运行稳定后（例如启动 10 秒复检或手动重新体检）采集 Cordis 等待依赖/启动失败状态，避免启动瞬间误报
+  const runtimeFiberIssues = inspectRuntimeFibers ? collectRuntimeFiberIssues(hostContext) : new Map()
 
   // 要体检的目标：全部已启用第三方插件 + 隔离清单里仍在 dependencies 里的插件
   const targetNames = [...new Set([
@@ -385,7 +483,11 @@ export async function runFullAudit({
 
     let status = 'native'
     let pauseKind = null
+    let issueKind = null
+    let missingServices = []
+    let renameHints = []
     let reason = `原生兼容当前 DSH ${runtimeVersion}，无需任何干预。`
+    const fiberIssue = runtimeFiberIssues.get(name) || null
 
     if (!manifest) {
       status = 'paused'
@@ -412,8 +514,24 @@ export async function runFullAudit({
         needRestart = true
       }
       if (compatKey) removeCompatKeys.push(compatKey)
+    } else if (fiberIssue && fiberIssue.phase === 'pending') {
+      delete quarantine[name]
+      status = 'issue'
+      issueKind = 'pending-deps'
+      missingServices = fiberIssue.missingServices || []
+      renameHints = fiberIssue.renameHints || []
+      const missStr = missingServices.length > 0 ? `缺少底层服务：${missingServices.join('、')}` : '所需底层服务未就绪'
+      const hintStr = renameHints.length > 0 ? `（疑似服务改名：${renameHints.join('；')}）` : ''
+      reason = `启动卡在「等待依赖」，${missStr}${hintStr}。插件未实际运行，可先暂停或复制诊断给 AI 修复。`
+      if (versionMismatch && compatKey) desiredBridgedKeys.push(compatKey)
+    } else if (fiberIssue && fiberIssue.phase === 'failed') {
+      delete quarantine[name]
+      status = 'issue'
+      issueKind = 'failed'
+      reason = `启动加载失败（运行异常）：${fiberIssue.error}。可先暂停或复制诊断给 AI 修复。`
+      if (versionMismatch && compatKey) desiredBridgedKeys.push(compatKey)
     } else if (versionMismatch) {
-      // 版本号过时，但静态体检通过 → 跨版放行！
+      // 版本号过时，但静态与运行态体检均通过 → 跨版放行！
       delete quarantine[name]
       status = 'bridged'
       const reqStr = Object.entries(unmet).map(([k, v]) => `${k} (${v})`).join(', ')
@@ -436,10 +554,13 @@ export async function runFullAudit({
       displayNames: manifest ? extractDisplayNames(pkgDir, manifest) : [],
       declared,
       source: deps[name] || 'npm',
-      status, // native | bridged | paused
+      status, // native | bridged | issue | paused
       pauseKind,
+      issueKind,
       reason,
       missingModules,
+      missingServices,
+      renameHints,
       runtimeErrorCount: rtErr?.count || 0,
       lastRuntimeError: rtErr?.lastMessage || null,
     })
@@ -463,7 +584,7 @@ export async function runFullAudit({
     `> 体检时间：${new Date().toISOString()}`,
     '',
     ...pluginResults.map(p => {
-      const icon = p.status === 'paused' ? '🔴' : p.status === 'bridged' ? '🟡' : '🟢'
+      const icon = (p.status === 'paused' || p.status === 'issue') ? '🔴' : p.status === 'bridged' ? '🟡' : '🟢'
       return `- ${icon} **${p.id}@${p.version}**：${p.reason}`
     }),
     '',
@@ -543,14 +664,23 @@ export function recordRuntimeError({ guardDir, pkgName, message }) {
 export function buildPluginBrief(state, pkgName) {
   const p = (state.plugins || []).find(x => x.id === pkgName)
   if (!p) return `未在当前体检记录中找到插件 ${pkgName}。`
+  const statusText = p.status === 'paused'
+    ? '🔴 已暂停'
+    : p.status === 'issue'
+    ? (p.issueKind === 'pending-deps' ? '🔴 等待依赖（底层服务缺失）' : '🔴 启动异常')
+    : p.status === 'bridged'
+    ? '🟡 跨版放行'
+    : '🟢 原生兼容'
   return [
     '# DSH 插件兼容修复诊断简报',
     `- 当前 DSH 版本：${state.lastDshVersion || '未知'}`,
     `- 问题插件：${p.id}@${p.version}（来源：${p.source}）`,
     `- 插件版本声明：${p.declared}`,
-    `- 当前状态：${p.status === 'paused' ? '🔴 已暂停' : p.status === 'bridged' ? '🟡 跨版放行' : '🟢 原生兼容'}`,
+    `- 当前状态：${statusText}`,
     `- 体检说明：${p.reason}`,
     ...(p.missingModules?.length ? [`- 缺失的内置模块：${p.missingModules.join(', ')}`] : []),
+    ...(p.missingServices?.length ? [`- 缺失的底层 Cordis 服务：${p.missingServices.join(', ')}`] : []),
+    ...(p.renameHints?.length ? [`- 疑似服务改名对照：${p.renameHints.join(', ')}`] : []),
     ...(p.runtimeErrorCount > 0 ? [`- 运行期捕获错误（${p.runtimeErrorCount} 次）：${p.lastRuntimeError}`] : []),
     `- 请求：请帮我检查 ${p.id} 在 DSH ${state.lastDshVersion} 下的不兼容原因并给出修复方案。`,
   ].join('\n')

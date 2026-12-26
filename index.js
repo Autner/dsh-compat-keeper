@@ -82,6 +82,7 @@ export function apply(ctx) {
         selfCheck,
         hostContext: scope,
         writeChanges: true,
+        inspectRuntimeFibers: stage === 'runtime-10s',
       })
       if (!state.selfCheck?.ok) {
         writeBootDiag(guardDir, { stage, ok: false, failed: state.selfCheck?.failed })
@@ -89,8 +90,9 @@ export function apply(ctx) {
       } else {
         const bridged = state.plugins.filter(p => p.status === 'bridged').length
         const paused = state.plugins.filter(p => p.status === 'paused').length
-        writeBootDiag(guardDir, { stage, ok: true, dsh: state.lastDshVersion, bridged, paused, pendingRestart: state.pendingRestart })
-        logger.info?.(`[dsh-plugin-guard] (${stage}) 体检完成：DSH ${state.lastDshVersion}，跨版放行 ${bridged}，已暂停 ${paused}`)
+        const issues = state.plugins.filter(p => p.status === 'issue').length
+        writeBootDiag(guardDir, { stage, ok: true, dsh: state.lastDshVersion, bridged, paused, issues, pendingRestart: state.pendingRestart })
+        logger.info?.(`[dsh-plugin-guard] (${stage}) 体检完成：DSH ${state.lastDshVersion}，跨版放行 ${bridged}，异常 ${issues}，已暂停 ${paused}`)
       }
     } catch (err) {
       writeBootDiag(guardDir, { stage, error: err instanceof Error ? err.stack || err.message : String(err) })

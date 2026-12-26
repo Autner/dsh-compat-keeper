@@ -110,7 +110,7 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
     return () => {}
   }
 
-  async function doAudit(writeChanges = true) {
+  async function doAudit(writeChanges = true, inspectRuntimeFibers = true) {
     const selfCheck = runSelfCheck({ profileDir, hostContext: ctx })
     return runFullAudit({
       profileDir,
@@ -118,6 +118,7 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
       selfCheck,
       hostContext: ctx,
       writeChanges,
+      inspectRuntimeFibers,
     })
   }
 

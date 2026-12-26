@@ -153,8 +153,14 @@ window.__ModuleLoader__.load({
           continue
         }
 
-        const cls = matched.status === 'paused' ? 'red' : matched.status === 'bridged' ? 'amber' : 'green'
-        const statusLabel = matched.status === 'paused' ? '🔴 已暂停' : matched.status === 'bridged' ? '🟡 跨版放行' : '🟢 原生兼容'
+        const cls = (matched.status === 'paused' || matched.status === 'issue') ? 'red' : matched.status === 'bridged' ? 'amber' : 'green'
+        const statusLabel = matched.status === 'paused'
+          ? '🔴 已暂停'
+          : matched.status === 'issue'
+          ? (matched.issueKind === 'pending-deps' ? '🔴 等待依赖' : '🔴 启动异常')
+          : matched.status === 'bridged'
+          ? '🟡 跨版放行'
+          : '🟢 原生兼容'
         const tip = `${statusLabel}：${matched.reason}`
 
         if (existing) {
@@ -238,6 +244,7 @@ window.__ModuleLoader__.load({
       if (!state || dismissed) return null
 
       const scFailed = state.selfCheck && state.selfCheck.ok === false
+      const issuePlugins = (state.plugins || []).filter(p => p.status === 'issue')
       const bridgedWithErrors = (state.plugins || []).find(
         p => p.status === 'bridged' && (p.runtimeErrorCount || 0) >= 2
       )
@@ -294,6 +301,19 @@ window.__ModuleLoader__.load({
         )
       }
 
+      if (issuePlugins.length > 0) {
+        const names = issuePlugins.slice(0, 3).map(p => p.id).join('、')
+        const first = issuePlugins[0]
+        return h('div', { className: 'dpg-banner warn' },
+          h('span', null, '🔴'),
+          h('div', { style: { flex: 1 } },
+            h('strong', null, `检测到 ${issuePlugins.length} 个插件未正常运行：`),
+            `${names}${issuePlugins.length > 3 ? ' 等' : ''}（${first.issueKind === 'pending-deps' && first.missingServices?.length ? `等待依赖 ${first.missingServices.join(', ')}` : '启动异常'}），请前往「插件 → 兼容状态」查看详情。`
+          ),
+          h('button', { className: 'dpg-btn sm', onClick: dismiss }, '知道了')
+        )
+      }
+
       if (bridgedWithErrors) {
         return h('div', { className: 'dpg-banner warn' },
           h('span', null, '🕵️'),
@@ -326,6 +346,9 @@ window.__ModuleLoader__.load({
       if (item.status === 'paused') {
         return h('span', { className: 'dpg-badge red' }, '🔴 已暂停')
       }
+      if (item.status === 'issue') {
+        return h('span', { className: 'dpg-badge red' }, item.issueKind === 'pending-deps' ? '🔴 等待依赖' : '🔴 启动异常')
+      }
       return h('span', { className: 'dpg-badge amber' }, '🟡 跨版放行')
     }
 
@@ -340,9 +363,13 @@ window.__ModuleLoader__.load({
       if (!item) return null
 
       const scFailed = state.selfCheck && state.selfCheck.ok === false
-      const cardCls = item.status === 'paused' ? 'red' : item.status === 'bridged' ? 'amber' : 'green'
+      const cardCls = (item.status === 'paused' || item.status === 'issue') ? 'red' : item.status === 'bridged' ? 'amber' : 'green'
       const heading = item.status === 'paused'
         ? '🔴 插件守护状态：已暂停（保留配置，未卸载）'
+        : item.status === 'issue'
+        ? (item.issueKind === 'pending-deps'
+          ? '🔴 插件守护状态：卡在「等待依赖」（未实际运行）'
+          : '🔴 插件守护状态：启动异常（加载失败）')
         : item.status === 'bridged'
         ? '🟡 插件守护状态：跨版放行中'
         : '🟢 插件守护状态：原生兼容'
@@ -386,6 +413,11 @@ window.__ModuleLoader__.load({
             ? [
                 h('button', { key: 'res', className: 'dpg-btn primary sm', disabled: busy, onClick: onResume }, '↻ 重新体检并恢复'),
                 h('button', { key: 'ai', className: 'dpg-btn sm', onClick: onCopyBrief }, '📋 复制给 AI 的修复诊断'),
+              ]
+            : item.status === 'issue'
+            ? [
+                h('button', { key: 'pau', className: 'dpg-btn danger sm', disabled: busy, onClick: onPause }, '⏸ 暂停此插件'),
+                h('button', { key: 'ai', className: 'dpg-btn primary sm', onClick: onCopyBrief }, '📋 复制给 AI 的修复诊断'),
               ]
             : item.status === 'bridged'
             ? [
@@ -451,13 +483,13 @@ window.__ModuleLoader__.load({
       const gh = state.github || { connected: false }
       const counts = {
         all: plugins.length,
-        paused: plugins.filter(p => p.status === 'paused').length,
+        red: plugins.filter(p => p.status === 'paused' || p.status === 'issue').length,
         bridged: plugins.filter(p => p.status === 'bridged').length,
         native: plugins.filter(p => p.status === 'native').length,
       }
-      const rank = s => (s === 'paused' ? 0 : s === 'bridged' ? 1 : 2)
+      const rank = s => (s === 'issue' ? 0 : s === 'paused' ? 1 : s === 'bridged' ? 2 : 3)
       const rows = plugins
-        .filter(p => filter === 'all' || p.status === filter)
+        .filter(p => filter === 'all' || (filter === 'red' ? (p.status === 'paused' || p.status === 'issue') : p.status === filter))
         .slice()
         .sort((a, b) => rank(a.status) - rank(b.status))
 
@@ -845,7 +877,7 @@ window.__ModuleLoader__.load({
         h('div', { className: 'dpg-row', style: { marginBottom: '12px' } },
           h('div', { className: 'dpg-actions' },
             h('button', { className: `dpg-kpi ${filter === 'all' ? 'active' : ''}`, onClick: () => setFilter('all') }, `全部 (${counts.all})`),
-            h('button', { className: `dpg-kpi ${filter === 'paused' ? 'active' : ''}`, onClick: () => setFilter('paused') }, `🔴 已暂停 (${counts.paused})`),
+            h('button', { className: `dpg-kpi ${filter === 'red' ? 'active' : ''}`, onClick: () => setFilter('red') }, `🔴 异常 / 已暂停 (${counts.red})`),
             h('button', { className: `dpg-kpi ${filter === 'bridged' ? 'active' : ''}`, onClick: () => setFilter('bridged') }, `🟡 跨版放行 (${counts.bridged})`),
             h('button', { className: `dpg-kpi ${filter === 'native' ? 'active' : ''}`, onClick: () => setFilter('native') }, `🟢 原生兼容 (${counts.native})`)
           ),
@@ -871,6 +903,8 @@ window.__ModuleLoader__.load({
                 h('td', null,
                   p.status === 'paused'
                     ? h('span', { className: 'dpg-badge red' }, '🔴 已暂停')
+                    : p.status === 'issue'
+                    ? h('span', { className: 'dpg-badge red' }, p.issueKind === 'pending-deps' ? '🔴 等待依赖' : '🔴 启动异常')
                     : p.status === 'bridged'
                     ? h('span', { className: 'dpg-badge amber' }, '🟡 跨版放行')
                     : h('span', { className: 'dpg-badge green' }, '🟢 原生兼容')
@@ -896,6 +930,11 @@ window.__ModuleLoader__.load({
                       ? [
                           h('button', { key: 'r', className: 'dpg-btn sm', disabled: busy, onClick: () => handleResume(p.id) }, '恢复'),
                           h('button', { key: 'a', className: 'dpg-btn sm', onClick: () => handleOpenBrief(p.id) }, 'AI 诊断'),
+                        ]
+                      : p.status === 'issue'
+                      ? [
+                          h('button', { key: 'p', className: 'dpg-btn danger sm', disabled: busy, onClick: () => handlePause(p.id) }, '暂停'),
+                          h('button', { key: 'a', className: 'dpg-btn primary sm', onClick: () => handleOpenBrief(p.id) }, 'AI 诊断'),
                         ]
                       : p.status === 'bridged'
                       ? [
@@ -942,6 +981,11 @@ window.__ModuleLoader__.load({
         installClientBlackbox()
         installListDotObserver()
         void refreshState()
+        // 宿主启动 10 秒后会执行运行态复检（检测等待依赖/启动异常），客户端 11.5 秒自动拉取一次最新结果
+        const settleTimer = setTimeout(() => { void refreshState() }, 11500)
+        if (typeof ctx?.effect === 'function') {
+          ctx.effect(() => () => clearTimeout(settleTimer), 'dsh-plugin-guard settle refresh')
+        }
 
         const mountSlots = slots => {
           if (!slots || typeof slots.inject !== 'function' || typeof slots.register !== 'function') return
