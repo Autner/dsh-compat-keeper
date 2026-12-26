@@ -3,9 +3,7 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
-import { spawn } from 'node:child_process'
 import {
-  addReleaseAgeExclude,
   buildPluginBrief,
   parsePluginsMarkdown,
   pausePluginManual,
@@ -88,19 +86,6 @@ function safeGet(ctx, name) {
   } catch {
     return undefined
   }
-}
-
-/**
- * 调用宿主 pluginManager（如果可用）安装单个插件
- */
-async function installPluginViaHost(ctx, spec) {
-  const pm = safeGet(ctx, 'pluginManager')
-  if (pm && typeof pm.install === 'function') {
-    await pm.install(spec)
-    return { method: 'host-plugin-manager', spec }
-  }
-  // 兜底：若宿主未暴露 install 方法，返回明确提示
-  throw new Error(`当前宿主未开放自动安装接口，请在「添加插件」框中输入 ${spec} 直接安装（已为你放行 24h 观察期）。`)
 }
 
 export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {

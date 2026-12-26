@@ -41,7 +41,18 @@ export function writeFileAtomic(filePath, content, { backup = false, mode } = {}
   }
   const tmpPath = `${filePath}.tmp-${process.pid}-${Date.now()}`
   fs.writeFileSync(tmpPath, content, mode ? { encoding: 'utf8', mode } : 'utf8')
-  fs.renameSync(tmpPath, filePath)
+  try {
+    fs.renameSync(tmpPath, filePath)
+  } catch (err) {
+    // Windows 下偶发被杀软/索引短暂占用时回退为复制覆盖并清理临时文件
+    if (err && (err.code === 'EPERM' || err.code === 'EBUSY' || err.code === 'EACCES')) {
+      fs.copyFileSync(tmpPath, filePath)
+      try { fs.unlinkSync(tmpPath) } catch { /* ignore */ }
+    } else {
+      try { fs.unlinkSync(tmpPath) } catch { /* ignore */ }
+      throw err
+    }
+  }
 }
 
 export function writeJsonAtomic(filePath, data, opts = {}) {

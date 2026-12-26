@@ -294,9 +294,9 @@ window.__ModuleLoader__.load({
         return h('div', { className: 'dpg-banner info' },
           h('span', null, '🚀'),
           h('div', { style: { flex: 1 } },
-            h('strong', null, `DSH ${state.lastDshVersion || ''} 插件体检完成：`),
-            `已自动放行 ${bridgedCount} 个跨版插件`,
-            pausedCount > 0 ? `，已隔离 ${pausedCount} 个异常插件` : '',
+            h('strong', null, `DSH ${state.lastDshVersion || ''} 插件配置已更新：`),
+            `当前跨版放行 ${bridgedCount} 个`,
+            pausedCount > 0 ? `，已暂停 ${pausedCount} 个` : '',
             '。重启后即可生效。'
           ),
           h('button', { className: 'dpg-btn primary sm', disabled: busy, onClick: doRestart }, busy ? '正在重启…' : '⚡ 立即重启'),

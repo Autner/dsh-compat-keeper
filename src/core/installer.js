@@ -9,7 +9,7 @@ import path from 'node:path'
 import { detectAsarPath } from './asar.js'
 import { addReleaseAgeExclude, runFullAudit } from './checker.js'
 import { runSelfCheck } from './selfcheck.js'
-import { readJsonSafe, writeJsonAtomic } from './storage.js'
+import { readJsonSafe, saveGuardState, writeJsonAtomic } from './storage.js'
 
 /**
  * 自动探测本机 DSH 内置的 node 与 pnpm.mjs（兼容 Windows / macOS / Linux）
@@ -165,6 +165,8 @@ export async function installSinglePlugin({ profileDir, guardDir, spec, hostCont
 
   const selfCheck = runSelfCheck({ profileDir, hostContext })
   const state = await runFullAudit({ profileDir, guardDir, selfCheck, hostContext, writeChanges: true })
+  state.pendingRestart = true
+  saveGuardState(guardDir, state)
   return { spec: cleaned, pkgName, state }
 }
 
@@ -234,6 +236,10 @@ export function startBatchRestoreJob({ profileDir, guardDir, items, hostContext 
       activeRestoreJob.current = '正在执行全量兼容性体检并自动签发通行证…'
       const selfCheck = runSelfCheck({ profileDir, hostContext })
       const state = await runFullAudit({ profileDir, guardDir, selfCheck, hostContext, writeChanges: true })
+      if (activeRestoreJob.succeeded.length > 0) {
+        state.pendingRestart = true
+        saveGuardState(guardDir, state)
+      }
       const bridged = (state.plugins || []).filter(p => p.status === 'bridged').length
       const paused = (state.plugins || []).filter(p => p.status === 'paused').length
       activeRestoreJob.summary = `恢复完成：成功安装 ${activeRestoreJob.succeeded.length}/${activeRestoreJob.total} 个，失败 ${activeRestoreJob.failed.length} 个；自动放行 ${bridged} 个跨版插件，隔离 ${paused} 个异常插件。请点击「立即重启」生效。`

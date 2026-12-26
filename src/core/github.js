@@ -187,10 +187,15 @@ export async function ensurePrivatePluginsRepo(token, owner, repoName = DEFAULT_
     headers: ghHeaders(token),
   })
   if (check.ok) {
+    if (!check.data.private) {
+      throw new Error(
+        `仓库 ${owner}/${repoName} 已存在但目前为公开仓库（Public）！为防止泄露你的个人插件清单，已拒绝推送。请更换一个私有仓库名，或先在 GitHub 将该仓库设为 Private。`
+      )
+    }
     return {
       created: false,
       fullName: check.data.full_name,
-      private: Boolean(check.data.private),
+      private: true,
       htmlUrl: check.data.html_url,
     }
   }

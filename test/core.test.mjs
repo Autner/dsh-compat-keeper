@@ -156,9 +156,9 @@ test('full audit classifies native / bridged / broken, syncs compatibility.json,
     assert.ok(parsed.some(x => x.name === 'demo-broken'))
 
     // minimumReleaseAgeExclude helper
-    const excl = addReleaseAgeExclude(profileDir, 'dsh-opencode-go@0.7.12')
+    const excl = addReleaseAgeExclude(profileDir, 'demo-plugin@1.2.3')
     assert.equal(excl.changed, true)
-    assert.ok(fs.readFileSync(path.join(profileDir, 'pnpm-workspace.yaml'), 'utf8').includes('dsh-opencode-go@0.7.12'))
+    assert.ok(fs.readFileSync(path.join(profileDir, 'pnpm-workspace.yaml'), 'utf8').includes('demo-plugin@1.2.3'))
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true })
   }

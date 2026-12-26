@@ -15,8 +15,10 @@
     "index.js",
     "client.js",
     "cordis.patch.yml",
+    "assets",
     "src",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "dsh": {
     "manifestVersion": 1,
