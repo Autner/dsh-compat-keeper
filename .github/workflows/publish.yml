@@ -1,0 +1,40 @@
+name: Publish to npm
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Ensure npm supports OIDC Trusted Publishing
+        run: |
+          npm install -g npm@latest
+          node -v
+          npm -v
+
+      - name: Sanity check entrypoints
+        run: |
+          node --check index.js
+          node --check client.js
+          node -e "const p = JSON.parse(require('fs').readFileSync('package.json','utf8')); console.log('Publishing', p.name + '@' + p.version)"
+
+      - name: Publish to npm via Trusted Publishing
+        run: npm publish --provenance --access public
+
+      - name: Trigger npmmirror sync (best-effort)
+        run: curl -sS -X PUT "https://registry.npmmirror.com/@autner%2Fdsh-plugin-guard/sync" || true

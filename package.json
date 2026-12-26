@@ -50,7 +50,7 @@
   "author": "Autner",
   "repository": {
     "type": "git",
-    "url": "https://github.com/Autner/dsh-plugin-guard.git"
+    "url": "git+https://github.com/Autner/dsh-plugin-guard.git"
   },
   "homepage": "https://github.com/Autner/dsh-plugin-guard#readme",
   "scripts": {
