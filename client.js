@@ -52,7 +52,8 @@ window.__ModuleLoader__.load({
         .dpg-table tr:last-child td{border-bottom:none}
         .dpg-input{width:100%;padding:7px 10px;border-radius:7px;border:1px solid var(--dsh-border-default, rgba(128,128,128,.35));background:var(--dsh-surface-primary, rgba(128,128,128,.06));color:inherit;font-size:12.5px;box-sizing:border-box}
         .dpg-pre{background:#0f172a;color:#e2e8f0;padding:11px 13px;border-radius:8px;font-family:ui-monospace,Consolas,monospace;font-size:12px;white-space:pre-wrap;max-height:260px;overflow:auto;line-height:1.5}
-        .dpg-banner{position:fixed;top:10px;left:50%;transform:translateX(-50%);z-index:9999;max-width:780px;width:calc(100% - 48px);padding:10px 14px;border-radius:10px;display:flex;align-items:center;gap:10px;box-shadow:0 12px 32px rgba(0,0,0,.22);font-size:12.5px;border:1px solid transparent}
+        .dpg-banner{position:fixed;bottom:20px;right:24px;z-index:99999;max-width:580px;width:calc(100% - 48px);padding:11px 14px;border-radius:10px;display:flex;align-items:center;gap:10px;box-shadow:0 12px 32px rgba(0,0,0,.22);font-size:12.5px;border:1px solid transparent;pointer-events:auto;-webkit-app-region:no-drag;app-region:no-drag}
+        .dpg-banner *{pointer-events:auto;-webkit-app-region:no-drag;app-region:no-drag}
         .dpg-banner.info{background:#eff6ff;color:#1e3a8a;border-color:#93c5fd}
         .dpg-banner.warn{background:#fffbeb;color:#92400e;border-color:#fcd34d}
         .dpg-banner.danger{background:#fef2f2;color:#991b1b;border-color:#fca5a5}
@@ -71,7 +72,7 @@ window.__ModuleLoader__.load({
 
     // ===== API 通信与全局前端缓存 =====
     let cachedState = null
-    let bannerDismissed = false
+    let dismissedStamp = null
     const listeners = new Set()
 
     function notifyListeners() {
@@ -234,14 +235,16 @@ window.__ModuleLoader__.load({
       }
     }
 
-    // ===== 1. 顶部全局横幅（shell.overlay） =====
+    // ===== 1. 全局浮动提醒横幅（shell.overlay） =====
     function TopGuardBanner() {
       const state = useGuardState()
-      const [dismissed, setDismissed] = useState(bannerDismissed)
+      const [localDismissed, setLocalDismissed] = useState(dismissedStamp)
       const [busy, setBusy] = useState(false)
       const [copied, setCopied] = useState(false)
 
-      if (!state || dismissed) return null
+      if (!state) return null
+      const stamp = `${state.lastRunAt || ''}|${Boolean(state.pendingRestart)}|${state.selfCheck?.ok !== false}`
+      if (localDismissed === stamp || dismissedStamp === stamp) return null
 
       const scFailed = state.selfCheck && state.selfCheck.ok === false
       const issuePlugins = (state.plugins || []).filter(p => p.status === 'issue')
@@ -262,8 +265,8 @@ window.__ModuleLoader__.load({
       }
 
       const dismiss = () => {
-        bannerDismissed = true
-        setDismissed(true)
+        dismissedStamp = stamp
+        setLocalDismissed(stamp)
       }
 
       if (scFailed) {

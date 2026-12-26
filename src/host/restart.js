@@ -19,9 +19,15 @@ function findDesktopExecutable() {
 export function scheduleDesktopRestart() {
   const exe = findDesktopExecutable()
   if (process.platform === 'win32' && exe) {
-    // 通过独立 PowerShell 进程等待 800ms 后关闭旧实例并重新拉起，确保当前 HTTP 响应先返回给前端
+    // 通过独立 PowerShell 进程等待 800ms 后关闭旧实例，并用 WMI Create 拉起全新独立进程（避免被旧 Electron Job 关联关闭）
     const escaped = exe.replace(/'/g, "''")
-    const psCmd = `Start-Sleep -Milliseconds 800; Get-Process 'DeepSeek Harness' -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 600; Start-Process -FilePath '${escaped}'`
+    const psCmd = [
+      'Start-Sleep -Milliseconds 800;',
+      "Get-Process 'DeepSeek Harness' -ErrorAction SilentlyContinue | Stop-Process -Force;",
+      'Start-Sleep -Milliseconds 700;',
+      `$cmd = '"' + '${escaped}' + '"';`,
+      "try { $null = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd } } catch { Start-Process -FilePath '${escaped}' }",
+    ].join(' ')
     const child = spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', psCmd], {
       detached: true,
       stdio: 'ignore',
