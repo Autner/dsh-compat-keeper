@@ -106,6 +106,7 @@ function staticContractCheck(pkgName, pkgDir, manifest, builtinPackages, userPat
 
 /**
  * 生成干净、跨设备可移植的 plugins.md 清单（不含任何本机路径）
+ * npm 插件直接写包名，不再重复写两遍；GitHub / URL 来源插件单独分组附带安装地址。
  */
 export function generatePluginsMarkdown(pkgManifest, quarantineMap = {}) {
   const bundles = new Set(pkgManifest?.dsh?.profile?.bundles || [])
@@ -115,25 +116,30 @@ export function generatePluginsMarkdown(pkgManifest, quarantineMap = {}) {
     '',
     '> 由 `dsh-plugin-guard` 自动维护 · 不含任何本机路径 · 换新电脑后可在「兼容状态」页一键恢复',
     '',
-    '## 已启用第三方插件',
   ]
 
   const allNames = [...new Set([...bundles, ...Object.keys(quarantineMap)])]
     .filter(n => !n.startsWith('@deepseek-ai/') && n !== SELF_PKG_NAME)
     .sort((a, b) => a.localeCompare(b))
 
-  if (allNames.length === 0) {
-    lines.push('- (暂无第三方插件)')
-  } else {
-    for (const name of allNames) {
-      const rawSpec = deps[name] || ''
-      let installSpec = name
-      if (rawSpec.startsWith('github:') || rawSpec.startsWith('git+https://') || rawSpec.startsWith('https://')) {
-        installSpec = rawSpec
-      }
-      const note = quarantineMap[name] ? '  # (本机当前已暂停)' : ''
-      lines.push(`- ${name} | ${installSpec}${note}`)
+  const npmList = []
+  const externalList = []
+  for (const name of allNames) {
+    const rawSpec = deps[name] || ''
+    const note = quarantineMap[name] ? ' *(本机当前已暂停)*' : ''
+    if (rawSpec.startsWith('github:') || rawSpec.startsWith('git+https://') || rawSpec.startsWith('https://')) {
+      externalList.push(`- \`${name}\` — \`${rawSpec}\`${note}`)
+    } else {
+      npmList.push(`- \`${name}\`${note}`)
     }
+  }
+
+  lines.push('## 已启用第三方插件（npm）')
+  if (npmList.length === 0) lines.push('- (无)')
+  else lines.push(...npmList)
+
+  if (externalList.length > 0) {
+    lines.push('', '## 已启用第三方插件（GitHub / 链接来源）', ...externalList)
   }
 
   lines.push('')
@@ -141,16 +147,17 @@ export function generatePluginsMarkdown(pkgManifest, quarantineMap = {}) {
 }
 
 /**
- * 解析 plugins.md 清单，用于换新电脑一键恢复
+ * 解析 plugins.md 清单（兼容新格式 `- \`name\` — \`spec\`` 与旧格式 `- name | spec`）
  */
 export function parsePluginsMarkdown(mdText) {
   const items = []
   for (const rawLine of String(mdText || '').replace(/\r\n/g, '\n').split('\n')) {
-    const line = rawLine.replace(/#.*$/, '').trim()
+    const line = rawLine.replace(/\s*\*\(.*?\)\*\s*$/, '').replace(/\s+#.*$/, '').trim()
     if (!line.startsWith('- ')) continue
     const body = line.slice(2).trim()
     if (!body || body.startsWith('(')) continue
-    const parts = body.split('|').map(s => s.trim()).filter(Boolean)
+    const sep = body.includes(' — ') ? ' — ' : body.includes('|') ? '|' : null
+    const parts = sep ? body.split(sep).map(s => s.trim().replace(/^`|`$/g, '')).filter(Boolean) : [body.replace(/^`|`$/g, '')]
     const name = parts[0]
     const spec = parts[1] || name
     if (name && name !== SELF_PKG_NAME) {
