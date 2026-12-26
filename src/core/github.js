@@ -1,7 +1,10 @@
 /**
- * 方案 A：GitHub 授权与私有仓库（<owner>/dsh-my-plugins）同步 plugins.md
- * 零外部依赖，仅使用 Node 内置 fetch 调用 GitHub REST API。
+ * 方案 A：GitHub 双模式授权与私有仓库（<owner>/dsh-my-plugins）同步 plugins.md
+ *   方式 1：点击按钮直接跳转浏览器进入 GitHub 登录授权页（通过 Git Credential Manager OAuth 或标准 GitHub Device Flow）
+ *   方式 2：直接粘贴 GitHub 授权令牌（PAT Token）
+ * 零外部依赖，仅使用 Node 内置 fetch 与 child_process。
  */
+import { spawn } from 'node:child_process'
 
 const GH_API = 'https://api.github.com'
 export const DEFAULT_PRIVATE_REPO = 'dsh-my-plugins'
@@ -23,6 +26,132 @@ async function ghJson(url, options = {}) {
   let data = null
   try { data = text ? JSON.parse(text) : null } catch { data = { message: text } }
   return { ok: res.ok, status: res.status, data }
+}
+
+/**
+ * 用系统默认浏览器打开指定 GitHub URL（仅允许 https://github.com/ 域名）
+ */
+export function openGithubUrlInBrowser(url) {
+  if (typeof url !== 'string' || !url.startsWith('https://github.com/')) {
+    throw new Error('仅允许打开 https://github.com/ 链接')
+  }
+  if (process.platform === 'win32') {
+    const child = spawn('cmd.exe', ['/c', 'start', '', url], { detached: true, stdio: 'ignore', windowsHide: true })
+    child.unref()
+  } else if (process.platform === 'darwin') {
+    const child = spawn('open', [url], { detached: true, stdio: 'ignore' })
+    child.unref()
+  } else {
+    const child = spawn('xdg-open', [url], { detached: true, stdio: 'ignore' })
+    child.unref()
+  }
+}
+
+/**
+ * 方式 1A（开箱即用）：通过本机 Git Credential Manager 拉起浏览器进入 GitHub 官方登录授权页
+ * 用户在浏览器点「Authorize」后，直接拿回 OAuth Token，无需自己申请 client_id。
+ */
+export function loginGithubViaBrowserGcm({ forceInteractive = true, timeoutMs = 180000 } = {}) {
+  return new Promise((resolve, reject) => {
+    const env = {
+      ...process.env,
+      GCM_PROVIDER: 'github',
+      GCM_GUI_PROMPT: 'true',
+      GCM_INTERACTIVE: forceInteractive ? 'always' : 'auto',
+      GIT_TERMINAL_PROMPT: '0',
+    }
+
+    let child
+    try {
+      child = spawn('git', ['credential', 'fill'], { env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
+    } catch (err) {
+      reject(new Error(`无法启动 git（请确认本机已安装 Git，或切换为 Token 授权方式）：${err.message}`))
+      return
+    }
+
+    let stdout = ''
+    let stderr = ''
+    let settled = false
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      try { child.kill() } catch { /* ignore */ }
+      reject(new Error('等待浏览器 GitHub 授权超时（3 分钟），请重试或改用 Token 授权。'))
+    }, timeoutMs)
+
+    child.stdout.on('data', chunk => { stdout += chunk.toString('utf8') })
+    child.stderr.on('data', chunk => { stderr += chunk.toString('utf8') })
+    child.on('error', err => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      reject(new Error(`调用浏览器授权失败（未找到 git）：${err.message}`))
+    })
+    child.on('close', code => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      const parsed = {}
+      for (const line of stdout.replace(/\r\n/g, '\n').split('\n')) {
+        const idx = line.indexOf('=')
+        if (idx > 0) parsed[line.slice(0, idx).trim()] = line.slice(idx + 1).trim()
+      }
+      if (parsed.password) {
+        resolve({ token: parsed.password, username: parsed.username || null, method: 'gcm-browser' })
+      } else {
+        const detail = stderr.trim().split('\n')[0] || `退出码 ${code}`
+        reject(new Error(`未能从浏览器获取到 GitHub 授权（${detail}）。如果尚未完成登录请重试，或切换为「粘贴 Token」方式。`))
+      }
+    })
+
+    child.stdin.write('protocol=https\nhost=github.com\n\n')
+    child.stdin.end()
+  })
+}
+
+/**
+ * 方式 1B（可选标准 OAuth Device Flow，适用于没有 Git Credential Manager 的环境）
+ */
+export async function startGithubDeviceFlow(clientId) {
+  const cid = String(clientId || '').trim()
+  if (!cid) throw new Error('请填写 GitHub OAuth App 的 Client ID')
+  const r = await ghJson('https://github.com/login/device/code', {
+    method: 'POST',
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'User-Agent': 'dsh-plugin-guard' },
+    body: JSON.stringify({ client_id: cid, scope: 'repo' }),
+  })
+  if (!r.ok || !r.data?.device_code || !r.data?.user_code) {
+    throw new Error(`发起 GitHub 浏览器设备授权失败：${r.data?.error_description || r.data?.error || `HTTP ${r.status}`}`)
+  }
+  const verificationUri = r.data.verification_uri || 'https://github.com/login/device'
+  try { openGithubUrlInBrowser(verificationUri) } catch { /* frontend also opens link */ }
+  return {
+    deviceCode: r.data.device_code,
+    userCode: r.data.user_code,
+    verificationUri,
+    interval: Number(r.data.interval) || 5,
+    expiresIn: Number(r.data.expires_in) || 900,
+  }
+}
+
+export async function pollGithubDeviceFlow(clientId, deviceCode) {
+  const r = await ghJson('https://github.com/login/oauth/access_token', {
+    method: 'POST',
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'User-Agent': 'dsh-plugin-guard' },
+    body: JSON.stringify({
+      client_id: String(clientId || '').trim(),
+      device_code: String(deviceCode || '').trim(),
+      grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
+    }),
+  })
+  if (r.data?.access_token) {
+    return { status: 'authorized', token: r.data.access_token }
+  }
+  const errCode = r.data?.error || 'unknown_error'
+  if (errCode === 'authorization_pending' || errCode === 'slow_down') {
+    return { status: 'pending', error: errCode }
+  }
+  throw new Error(`设备授权中断：${r.data?.error_description || errCode}`)
 }
 
 /**
@@ -61,7 +190,6 @@ export async function ensurePrivatePluginsRepo(token, owner, repoName = DEFAULT_
     throw new Error(`查询仓库失败 (HTTP ${check.status}): ${check.data?.message || ''}`)
   }
 
-  // 自动创建私有仓库
   const created = await ghJson(`${GH_API}/user/repos`, {
     method: 'POST',
     headers: ghHeaders(token),
@@ -74,7 +202,7 @@ export async function ensurePrivatePluginsRepo(token, owner, repoName = DEFAULT_
   })
   if (!created.ok) {
     throw new Error(
-      `自动创建私有仓库 ${owner}/${repoName} 失败 (HTTP ${created.status}): ${created.data?.message || '请确认 Token 拥有创建/读写仓库权限，或先在 GitHub 手动新建同名私有仓库'}`
+      `自动创建私有仓库 ${owner}/${repoName} 失败 (HTTP ${created.status}): ${created.data?.message || '请确认授权包含 repo 权限，或先在 GitHub 手动新建同名私有仓库'}`
     )
   }
   return {
@@ -92,7 +220,6 @@ export async function pushPluginsMdToGithub({ token, owner, repoName = DEFAULT_P
   const repo = await ensurePrivatePluginsRepo(token, owner, repoName)
   const url = `${GH_API}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}/contents/${TARGET_FILE_PATH}`
 
-  // 先查询现有文件 sha（存在则是更新，404 则是首次创建）
   let sha
   const existing = await ghJson(url, { headers: ghHeaders(token) })
   if (existing.ok && existing.data?.sha) {

@@ -297,8 +297,13 @@ window.__ModuleLoader__.load({
       const [notice, setNotice] = useState('')
       const [panel, setPanel] = useState(null) // null | 'github' | 'pluginsMd' | 'exact' | 'brief'
       const [briefText, setBriefText] = useState('')
+      const [ghMode, setGhMode] = useState('browser') // 'browser' | 'token'
       const [ghToken, setGhToken] = useState('')
       const [ghRepo, setGhRepo] = useState('dsh-my-plugins')
+      const [ghBrowserWaiting, setGhBrowserWaiting] = useState(false)
+      const [ghShowDevice, setGhShowDevice] = useState(false)
+      const [ghClientId, setGhClientId] = useState('')
+      const [deviceFlow, setDeviceFlow] = useState(null)
       const [exactSpec, setExactSpec] = useState('')
       const [pulledInfo, setPulledInfo] = useState(null)
 
@@ -374,6 +379,59 @@ window.__ModuleLoader__.load({
           await refreshState()
           setNotice(`已连接 GitHub (${r.github.repo})${r.repoCreated ? '，并自动创建了私有仓库' : ''}！`)
         } catch (e) { setNotice(e.message) } finally { setBusy(false) }
+      }
+
+      const handleGhBrowserLogin = async () => {
+        setBusy(true); setGhBrowserWaiting(true)
+        setNotice('已拉起浏览器，请在弹出的 GitHub 登录/授权窗口中完成确认…')
+        try {
+          const r = await apiCall('POST', '/github/browser-login', { repoName: ghRepo, forceInteractive: true })
+          setPanel(null)
+          await refreshState()
+          setNotice(`浏览器授权成功！已连接 ${r.github.repo}${r.repoCreated ? '（并自动创建了私有仓库）' : ''}。`)
+        } catch (e) {
+          setNotice(e.message)
+        } finally {
+          setBusy(false); setGhBrowserWaiting(false)
+        }
+      }
+
+      const handleStartDeviceFlow = async () => {
+        setBusy(true); setNotice('')
+        try {
+          const flow = await apiCall('POST', '/github/device/start', { clientId: ghClientId })
+          setDeviceFlow(flow)
+          await copyToClipboard(flow.userCode)
+          setNotice(`已打开 GitHub 授权页面，并自动复制了 8 位授权码：${flow.userCode}，粘贴确认即可。`)
+        } catch (e) { setNotice(e.message) } finally { setBusy(false) }
+      }
+
+      const handlePollDeviceFlow = async () => {
+        if (!deviceFlow) return
+        setBusy(true)
+        try {
+          const r = await apiCall('POST', '/github/device/poll', {
+            clientId: ghClientId,
+            deviceCode: deviceFlow.deviceCode,
+            repoName: ghRepo,
+          })
+          if (r.status === 'authorized') {
+            setDeviceFlow(null)
+            setPanel(null)
+            await refreshState()
+            setNotice(`授权成功！已连接私有库 ${r.github.repo}。`)
+          } else {
+            setNotice('尚未在浏览器点击确认，请先在 GitHub 页面输入授权码并同意后再点一次检查。')
+          }
+        } catch (e) { setNotice(e.message) } finally { setBusy(false) }
+      }
+
+      const handleOpenGithubUrl = async url => {
+        try {
+          await apiCall('POST', '/open-url', { url })
+        } catch {
+          window.open(url, '_blank', 'noopener')
+        }
       }
 
       const handleGhPush = async () => {
@@ -465,31 +523,105 @@ window.__ModuleLoader__.load({
         // 提示条
         notice ? h('div', { className: 'dpg-card amber', style: { padding: '9px 13px' } }, notice) : null,
 
-        // 折叠操作面板：GitHub 授权 / plugins.md / 跳过24h安装 / AI 简报
+        // 折叠操作面板：GitHub 双方式授权 / plugins.md / 跳过24h安装 / AI 简报
         panel === 'github' ? h('div', { className: 'dpg-card' },
-          h('strong', null, '授权登录你的 GitHub 账号'),
-          h('div', { style: { fontSize: '12px', opacity: 0.85, margin: '6px 0 10px' } },
-            '请粘贴一个 GitHub Personal Access Token（Classic 勾 repo，或 Fine-grained 授权目标私有仓库 Contents 读写）。Token 仅保存在本机 ~/.dsh/plugin-guard/，绝不上传。'
+          h('div', { className: 'dpg-row', style: { marginBottom: '10px' } },
+            h('strong', null, '授权登录你的 GitHub 账号（选择任意一种方式）'),
+            h('div', { className: 'dpg-actions' },
+              h('button', {
+                className: `dpg-kpi ${ghMode === 'browser' ? 'active' : ''}`,
+                onClick: () => setGhMode('browser'),
+              }, '🌐 跳转浏览器登录授权'),
+              h('button', {
+                className: `dpg-kpi ${ghMode === 'token' ? 'active' : ''}`,
+                onClick: () => setGhMode('token'),
+              }, '🔑 粘贴授权令牌 (Token)')
+            )
           ),
-          h('div', { style: { display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '8px', marginBottom: '10px' } },
+          h('div', { style: { marginBottom: '10px' } },
+            h('div', { style: { fontSize: '11.5px', opacity: 0.75, marginBottom: '4px' } }, '目标私有仓库名（仅自己可见，不存在会自动创建）：'),
             h('input', {
               className: 'dpg-input',
-              type: 'password',
-              placeholder: '粘贴 GitHub Token (ghp_... 或 github_pat_...)',
-              value: ghToken,
-              onChange: e => setGhToken(e.target.value),
-            }),
-            h('input', {
-              className: 'dpg-input',
-              placeholder: '私有仓库名（默认 dsh-my-plugins）',
+              style: { maxWidth: '300px' },
+              placeholder: '默认 dsh-my-plugins',
               value: ghRepo,
               onChange: e => setGhRepo(e.target.value),
             })
           ),
-          h('div', { className: 'dpg-actions' },
-            h('button', { className: 'dpg-btn primary sm', disabled: busy || !ghToken.trim(), onClick: handleGhConnect }, '确认授权并检查/创建私有库'),
-            h('button', { className: 'dpg-btn sm', onClick: () => setPanel(null) }, '取消')
-          )
+          ghMode === 'browser'
+            ? h('div', null,
+                h('div', { style: { fontSize: '12px', opacity: 0.85, marginBottom: '10px' } },
+                  '点击下方按钮直接拉起系统浏览器进入 GitHub 官方登录与授权页面（通过本机 Git Credential Manager OAuth，零配置），在网页点「Authorize」后自动回到这里完成绑定。'
+                ),
+                h('div', { className: 'dpg-actions', style: { marginBottom: '10px' } },
+                  h('button', {
+                    className: 'dpg-btn primary',
+                    disabled: busy,
+                    onClick: handleGhBrowserLogin,
+                  }, ghBrowserWaiting ? '⏳ 正在等待浏览器完成 GitHub 授权…' : '🌐 跳转浏览器登录并授权 GitHub'),
+                  h('button', {
+                    className: 'dpg-btn sm',
+                    onClick: () => setGhShowDevice(!ghShowDevice),
+                  }, ghShowDevice ? '收起高级设备码登录' : '无 Git 环境？用设备码登录'),
+                  h('button', { className: 'dpg-btn sm', onClick: () => setPanel(null) }, '取消')
+                ),
+                ghShowDevice
+                  ? h('div', { className: 'dpg-card', style: { marginTop: '8px', marginBottom: 0 } },
+                      h('div', { style: { fontSize: '12px', opacity: 0.85, marginBottom: '8px' } },
+                        '备用：使用标准 GitHub OAuth Device Flow（填入开启了 Device Flow 的 OAuth App Client ID，点击后同样自动跳转浏览器输入 8 位码授权）：'
+                      ),
+                      h('div', { style: { display: 'flex', gap: '8px', marginBottom: '8px' } },
+                        h('input', {
+                          className: 'dpg-input',
+                          placeholder: 'GitHub OAuth App Client ID (例如 Ov23li...)',
+                          value: ghClientId,
+                          onChange: e => setGhClientId(e.target.value),
+                        }),
+                        h('button', {
+                          className: 'dpg-btn primary sm',
+                          disabled: busy || !ghClientId.trim(),
+                          onClick: handleStartDeviceFlow,
+                        }, '获取授权码并打开浏览器')
+                      ),
+                      deviceFlow
+                        ? h('div', { className: 'dpg-row', style: { marginTop: '8px' } },
+                            h('div', null,
+                              '8 位授权码：',
+                              h('strong', { style: { fontSize: '15px', letterSpacing: '1.5px', fontFamily: 'monospace' } }, deviceFlow.userCode),
+                              ' · ',
+                              h('button', {
+                                className: 'dpg-btn sm',
+                                onClick: () => handleOpenGithubUrl(deviceFlow.verificationUri),
+                              }, '再次打开授权页 ↗')
+                            ),
+                            h('button', { className: 'dpg-btn primary sm', disabled: busy, onClick: handlePollDeviceFlow }, '我已在浏览器授权，立即完成绑定')
+                          )
+                        : null
+                    )
+                  : null
+              )
+            : h('div', null,
+                h('div', { style: { fontSize: '12px', opacity: 0.85, marginBottom: '8px' } },
+                  '粘贴 GitHub Personal Access Token（需具备 repo 权限，仅保存在本机 ~/.dsh/plugin-guard/，绝不上传）：'
+                ),
+                h('div', { style: { display: 'flex', gap: '8px', marginBottom: '10px' } },
+                  h('input', {
+                    className: 'dpg-input',
+                    type: 'password',
+                    placeholder: '粘贴 GitHub Token (ghp_... 或 github_pat_...)',
+                    value: ghToken,
+                    onChange: e => setGhToken(e.target.value),
+                  }),
+                  h('button', {
+                    className: 'dpg-btn sm',
+                    onClick: () => handleOpenGithubUrl('https://github.com/settings/tokens/new?scopes=repo&description=dsh-plugin-guard'),
+                  }, '去 GitHub 网页生成 Token ↗')
+                ),
+                h('div', { className: 'dpg-actions' },
+                  h('button', { className: 'dpg-btn primary sm', disabled: busy || !ghToken.trim(), onClick: handleGhConnect }, '确认 Token 授权并绑定私有库'),
+                  h('button', { className: 'dpg-btn sm', onClick: () => setPanel(null) }, '取消')
+                )
+              )
         ) : null,
 
         panel === 'exact' ? h('div', { className: 'dpg-card' },

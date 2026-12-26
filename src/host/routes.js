@@ -16,8 +16,12 @@ import {
 import {
   DEFAULT_PRIVATE_REPO,
   ensurePrivatePluginsRepo,
+  loginGithubViaBrowserGcm,
+  openGithubUrlInBrowser,
+  pollGithubDeviceFlow,
   pullPluginsMdFromGithub,
   pushPluginsMdToGithub,
+  startGithubDeviceFlow,
   verifyGithubToken,
 } from '../core/github.js'
 import { runSelfCheck } from '../core/selfcheck.js'
@@ -260,6 +264,7 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
           const auth = {
             token,
             login: user.login,
+            method: 'token',
             repoName,
             repoUrl: repo.htmlUrl,
             connectedAt: new Date().toISOString(),
@@ -273,6 +278,101 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
           })
         } catch (err) {
           return fail('github-connect-failed', err instanceof Error ? err.message : String(err))
+        }
+      },
+    },
+    {
+      path: `${ROUTE_PREFIX}/github/browser-login`,
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: async request => {
+        const body = await readBody(request)
+        const repoName = typeof body.repoName === 'string' && body.repoName.trim()
+          ? body.repoName.trim()
+          : DEFAULT_PRIVATE_REPO
+        try {
+          const { token } = await loginGithubViaBrowserGcm({ forceInteractive: body.forceInteractive !== false })
+          const user = await verifyGithubToken(token)
+          const repo = await ensurePrivatePluginsRepo(token, user.login, repoName)
+          const auth = {
+            token,
+            login: user.login,
+            method: 'browser-oauth',
+            repoName,
+            repoUrl: repo.htmlUrl,
+            connectedAt: new Date().toISOString(),
+            lastPushedAt: null,
+          }
+          saveGithubAuth(guardDir, auth)
+          return ok({
+            github: sanitizeGithubStatus(auth, guardDir),
+            repoCreated: repo.created,
+            private: repo.private,
+          })
+        } catch (err) {
+          return fail('github-browser-login-failed', err instanceof Error ? err.message : String(err))
+        }
+      },
+    },
+    {
+      path: `${ROUTE_PREFIX}/github/device/start`,
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: async request => {
+        const body = await readBody(request)
+        try {
+          const flow = await startGithubDeviceFlow(body.clientId)
+          return ok(flow)
+        } catch (err) {
+          return fail('github-device-start-failed', err instanceof Error ? err.message : String(err))
+        }
+      },
+    },
+    {
+      path: `${ROUTE_PREFIX}/github/device/poll`,
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: async request => {
+        const body = await readBody(request)
+        const repoName = typeof body.repoName === 'string' && body.repoName.trim()
+          ? body.repoName.trim()
+          : DEFAULT_PRIVATE_REPO
+        try {
+          const res = await pollGithubDeviceFlow(body.clientId, body.deviceCode)
+          if (res.status !== 'authorized') return ok({ status: 'pending' })
+          const user = await verifyGithubToken(res.token)
+          const repo = await ensurePrivatePluginsRepo(res.token, user.login, repoName)
+          const auth = {
+            token: res.token,
+            login: user.login,
+            method: 'device-flow',
+            repoName,
+            repoUrl: repo.htmlUrl,
+            connectedAt: new Date().toISOString(),
+            lastPushedAt: null,
+          }
+          saveGithubAuth(guardDir, auth)
+          return ok({
+            status: 'authorized',
+            github: sanitizeGithubStatus(auth, guardDir),
+            repoCreated: repo.created,
+          })
+        } catch (err) {
+          return fail('github-device-poll-failed', err instanceof Error ? err.message : String(err))
+        }
+      },
+    },
+    {
+      path: `${ROUTE_PREFIX}/open-url`,
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: async request => {
+        const body = await readBody(request)
+        try {
+          openGithubUrlInBrowser(body.url)
+          return ok({ opened: true })
+        } catch (err) {
+          return fail('open-url-failed', err instanceof Error ? err.message : String(err))
         }
       },
     },
