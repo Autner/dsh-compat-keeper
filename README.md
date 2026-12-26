@@ -11,12 +11,11 @@
   - **🟢 原生兼容**：版本号直接匹配当前 DSH；
   - **🟡 跨版放行**：仅版本号声明过旧、体检通过 → 自动写入当前 DSH 的精确版本 `compatibility.json` 通行证并提示「立即重启」；
   - **🔴 已暂停**：引用了已移除的内置模块或你手动点过「用着有小 bug，先暂停」→ 保留配置暂停隔离，等插件发新版自动复查恢复。
-- **方案 A 私有清单同步（`plugins.md`）**：
-  - 工具代码保持公开（方便社区插件市场收录）；
+- **GitHub 私有仓库清单同步（`plugins.md`）**：
   - 在 **「插件 → 兼容状态」** 提供两种 GitHub 授权方式：
     1. **🌐 跳转浏览器登录授权**：点击按钮直接拉起浏览器进入 GitHub 官方登录与授权页面（优先通过本机 Git Credential Manager OAuth 零配置完成，同时提供标准 OAuth Device Flow 设备码登录备用）；
     2. **🔑 粘贴授权令牌（Token）**：支持直接粘贴 Personal Access Token（附一键跳转 GitHub 网页生成 Token 按钮）；
-  - 授权后可一键将个人 `plugins.md` 推送到你账号下的私有仓库（默认 `<你的用户名>/dsh-my-plugins`，Private），换新电脑时一键拉取恢复。
+  - 授权后可一键将插件清单 `plugins.md` 推送到你账号下的私有仓库（默认 `<你的用户名>/dsh-my-plugins`，Private），换新电脑时一键拉取恢复。
 - **跳过 24 小时新版本观察期**：一键将指定 `包名@版本` 加入 `pnpm-workspace.yaml` 的 `minimumReleaseAgeExclude`，解决刚发布不满 24 小时的适配新版被降级安装的问题。
 
 ## 安装方式

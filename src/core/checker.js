@@ -112,7 +112,7 @@ export function generatePluginsMarkdown(pkgManifest, quarantineMap = {}) {
   const bundles = new Set(pkgManifest?.dsh?.profile?.bundles || [])
   const deps = pkgManifest?.dependencies || {}
   const lines = [
-    '# 我的 DeepSeek Harness 插件清单 (plugins.md)',
+    '# DeepSeek Harness 插件清单 (plugins.md)',
     '',
     '> 由 `dsh-plugin-guard` 自动维护 · 不含任何本机路径 · 换新电脑后可在「兼容状态」页一键恢复',
     '',
@@ -245,7 +245,7 @@ export function addReleaseAgeExclude(profileDir, exactSpec) {
   }
   const cleaned = String(exactSpec || '').trim()
   if (!cleaned || !cleaned.includes('@') || /[\r\n]/.test(cleaned)) {
-    throw new Error('请输入带精确版本号的包名，例如 dsh-opencode-go@0.7.12')
+    throw new Error('请输入带精确版本号的包名，例如 my-dsh-plugin@1.2.0')
   }
   const raw = fs.readFileSync(wsPath, 'utf8').replace(/\r\n/g, '\n')
   const entryLine = cleaned.startsWith('@') ? `  - '${cleaned}'` : `  - ${cleaned}`

@@ -1,7 +1,7 @@
 /**
- * 方案 A：GitHub 双模式授权与私有仓库（<owner>/dsh-my-plugins）同步 plugins.md
- *   方式 1：点击按钮直接跳转浏览器进入 GitHub 登录授权页（通过 Git Credential Manager OAuth 或标准 GitHub Device Flow）
- *   方式 2：直接粘贴 GitHub 授权令牌（PAT Token）
+ * GitHub 双模式授权与私有仓库（<owner>/dsh-my-plugins）同步 plugins.md
+ *   - 浏览器登录授权（通过 Git Credential Manager OAuth 或标准 GitHub Device Flow）
+ *   - 直接粘贴 GitHub 授权令牌（PAT Token）
  * 零外部依赖，仅使用 Node 内置 fetch 与 child_process。
  */
 import { spawn } from 'node:child_process'
@@ -48,8 +48,8 @@ export function openGithubUrlInBrowser(url) {
 }
 
 /**
- * 方式 1A（开箱即用）：通过本机 Git Credential Manager 拉起浏览器进入 GitHub 官方登录授权页
- * 用户在浏览器点「Authorize」后，直接拿回 OAuth Token，无需自己申请 client_id。
+ * 浏览器 OAuth 授权：通过本机 Git Credential Manager 拉起浏览器进入 GitHub 官方登录授权页
+ * 用户在浏览器点「Authorize」后，直接拿回 OAuth Token，无需手动配置 client_id。
  */
 export function loginGithubViaBrowserGcm({ forceInteractive = true, timeoutMs = 180000 } = {}) {
   return new Promise((resolve, reject) => {
@@ -110,7 +110,7 @@ export function loginGithubViaBrowserGcm({ forceInteractive = true, timeoutMs = 
 }
 
 /**
- * 方式 1B（可选标准 OAuth Device Flow，适用于没有 Git Credential Manager 的环境）
+ * 备用浏览器授权：标准 GitHub OAuth Device Flow（适用于未安装 Git Credential Manager 的环境）
  */
 export async function startGithubDeviceFlow(clientId) {
   const cid = String(clientId || '').trim()

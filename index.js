@@ -2,21 +2,21 @@
  * dsh-plugin-guard 宿主入口（零强依赖、无版本限制、启动自检优先）
  */
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import { runFullAudit } from './src/core/checker.js'
 import { runSelfCheck } from './src/core/selfcheck.js'
-import { resolveDshHome, resolveGuardDir, resolveProfileDir } from './src/core/storage.js'
+import { ensureDir, resolveDshHome, resolveGuardDir, resolveProfileDir } from './src/core/storage.js'
 import { installGuardRoutes } from './src/host/routes.js'
 
 export const name = 'dsh-plugin-guard'
 // 故意不声明硬性 inject，避免 DSH 未来内部服务更名导致本插件卡死在 never started
 export const inject = []
 
-function writeBootDiag(data) {
+function writeBootDiag(guardDir, data) {
   try {
+    ensureDir(guardDir)
     fs.writeFileSync(
-      path.join(os.tmpdir(), 'dsh-plugin-guard-diag.json'),
+      path.join(guardDir, 'boot-diag.json'),
       JSON.stringify({ at: new Date().toISOString(), pid: process.pid, ...data }, null, 2),
       'utf8'
     )
@@ -50,7 +50,7 @@ export function apply(ctx) {
   const profileDir = resolveActiveProfileDir(ctx)
   const dshHome = path.resolve(profileDir, '..', '..')
   const guardDir = resolveGuardDir(dshHome)
-  writeBootDiag({ stage: 'apply-enter', profileDir, guardDir })
+  writeBootDiag(guardDir, { stage: 'apply-enter', profileDir, guardDir })
 
   // 1. 注册 HTTP 路由（若 connection 尚未就绪则延迟监听）
   let disposeRoutes = () => {}
@@ -84,16 +84,16 @@ export function apply(ctx) {
         writeChanges: true,
       })
       if (!state.selfCheck?.ok) {
-        writeBootDiag({ stage, ok: false, failed: state.selfCheck?.failed })
+        writeBootDiag(guardDir, { stage, ok: false, failed: state.selfCheck?.failed })
         logger.warn?.(`[dsh-plugin-guard] (${stage}) 自检失败，已主动停用自动改写：`, state.selfCheck?.failed)
       } else {
         const bridged = state.plugins.filter(p => p.status === 'bridged').length
         const paused = state.plugins.filter(p => p.status === 'paused').length
-        writeBootDiag({ stage, ok: true, dsh: state.lastDshVersion, bridged, paused, pendingRestart: state.pendingRestart })
+        writeBootDiag(guardDir, { stage, ok: true, dsh: state.lastDshVersion, bridged, paused, pendingRestart: state.pendingRestart })
         logger.info?.(`[dsh-plugin-guard] (${stage}) 体检完成：DSH ${state.lastDshVersion}，跨版放行 ${bridged}，已暂停 ${paused}`)
       }
     } catch (err) {
-      writeBootDiag({ stage, error: err instanceof Error ? err.stack || err.message : String(err) })
+      writeBootDiag(guardDir, { stage, error: err instanceof Error ? err.stack || err.message : String(err) })
       logger.warn?.(`[dsh-plugin-guard] (${stage}) 体检异常：`, err)
     }
   }

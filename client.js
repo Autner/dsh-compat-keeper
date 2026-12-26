@@ -474,7 +474,7 @@ window.__ModuleLoader__.load({
               ),
               h('div', { style: { fontSize: '12px', opacity: 0.85, marginTop: '3px' } },
                 scOk
-                  ? `上次体检：${state.lastRunAt ? new Date(state.lastRunAt).toLocaleString() : '刚刚'} · 坏预设：${(state.presets || []).length} 个`
+                  ? `上次体检：${state.lastRunAt ? new Date(state.lastRunAt).toLocaleString() : '刚刚'} · 预设异常：${(state.presets || []).length} 个`
                   : (state.selfCheck?.failed || []).map(f => f.message).join('；')
               )
             ),
@@ -490,15 +490,15 @@ window.__ModuleLoader__.load({
           )
         ),
 
-        // 2. 方案 A：GitHub 私有仓库一键同步 plugins.md
+        // 2. GitHub 私有仓库同步 plugins.md
         h('div', { className: 'dpg-card' },
           h('div', { className: 'dpg-row' },
             h('div', null,
-              h('strong', null, '🐙 GitHub 私有清单同步（方案 A）'),
+              h('strong', null, '🐙 GitHub 插件清单云同步'),
               h('div', { style: { fontSize: '12px', opacity: 0.8, marginTop: '2px' } },
                 gh.connected
                   ? `已授权账号 ${gh.login} · 私有仓库 ${gh.repo}${gh.lastPushedAt ? ` · 上次推送：${new Date(gh.lastPushedAt).toLocaleString()}` : ''}`
-                  : '工具代码保持公开，将你的个人 plugins.md 单独推送到你账号下的私有仓库（仅自己可见）。'
+                  : '将本机已启用插件清单（plugins.md）同步到你 GitHub 账号下的私有仓库（仅自己可见），方便换机一键恢复。'
               )
             ),
             h('div', { className: 'dpg-actions' },
@@ -627,12 +627,12 @@ window.__ModuleLoader__.load({
         panel === 'exact' ? h('div', { className: 'dpg-card' },
           h('strong', null, '⚡ 跳过 24 小时观察期安装指定新版'),
           h('div', { style: { fontSize: '12px', opacity: 0.85, margin: '6px 0 10px' } },
-            '解决刚发布不满 24 小时的适配新版被 pnpm 自动降级成旧版的问题。输入带精确版本号的包名（例如 dsh-opencode-go@0.7.12）：'
+            '解决刚发布不满 24 小时的适配新版被 pnpm 自动降级成旧版的问题。输入带精确版本号的包名（例如 my-dsh-plugin@1.2.0）：'
           ),
           h('div', { style: { display: 'flex', gap: '8px' } },
             h('input', {
               className: 'dpg-input',
-              placeholder: '例如 dsh-opencode-go@0.7.12',
+              placeholder: '例如 my-dsh-plugin@1.2.0',
               value: exactSpec,
               onChange: e => setExactSpec(e.target.value),
             }),
