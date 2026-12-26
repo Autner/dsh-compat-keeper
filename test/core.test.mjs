@@ -1,0 +1,165 @@
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import test from 'node:test'
+
+import { hasBuiltinSpecifier, inspectDshRuntime } from '../src/core/asar.js'
+import {
+  addReleaseAgeExclude,
+  extractPatchDeepseekSpecifiers,
+  generatePluginsMarkdown,
+  parsePluginsMarkdown,
+  pausePluginManual,
+  runFullAudit,
+} from '../src/core/checker.js'
+import { runSelfCheck } from '../src/core/selfcheck.js'
+import { evaluateUnmetRequirements, isExactSemver, satisfiesRange } from '../src/core/semver.js'
+import { readJsonSafe } from '../src/core/storage.js'
+
+test('semver matches DSH includePrerelease rules accurately', () => {
+  assert.equal(isExactSemver('0.4.0-alpha.2'), true)
+  assert.equal(isExactSemver('>=0.4.0'), false)
+  assert.equal(satisfiesRange('0.4.0-alpha.2', '>=0.3.0-rc.1 <0.4.0'), true)
+  assert.equal(satisfiesRange('0.4.0-alpha.2', '>=0.3.0-rc.1 <0.4.0-0'), false)
+  assert.equal(satisfiesRange('0.4.0-rc.1', '>=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-alpha.1 <0.5.0-0'), true)
+  assert.equal(satisfiesRange('0.4.0', '>=0.3.0-rc.1 <0.4.0'), false)
+  assert.equal(satisfiesRange('0.4.0-alpha.2', '>=0.2.1-rc.5 <0.3.0'), false)
+
+  // engines.dsh takes precedence over peerDependencies (matches DSH unmetRequirements)
+  const unmet = evaluateUnmetRequirements(
+    {
+      engines: { dsh: '>=0.3.0-rc.1 <0.4.0' },
+      peerDependencies: { '@deepseek-ai/dsh-agent': '^0.3.0-rc.1' },
+    },
+    '0.4.0-alpha.2'
+  )
+  assert.deepEqual(unmet, {})
+})
+
+test('asar inspector reads live DeepSeek Harness app.asar and detects removed workflow-ptc', () => {
+  const rt = inspectDshRuntime()
+  assert.equal(rt.ok, true, rt.error)
+  assert.equal(isExactSemver(rt.runtimeVersion), true)
+  assert.ok(rt.builtinCount > 30, `expected >30 builtin packages, got ${rt.builtinCount}`)
+  assert.equal(hasBuiltinSpecifier(rt.builtinPackages, '@deepseek-ai/dsh-tool-subagent'), true)
+  assert.equal(hasBuiltinSpecifier(rt.builtinPackages, '@deepseek-ai/dsh-workflow-ptc'), false)
+  assert.equal(hasBuiltinSpecifier(rt.builtinPackages, '@deepseek-ai/dsh-tool-workflow'), false)
+})
+
+test('extractPatchDeepseekSpecifiers skips disabled rows', () => {
+  const yml = `
+- id: workflow-ptc
+  name: '@deepseek-ai/dsh-workflow-ptc'
+  disabled: true
+- id: tool-web
+  name: '@deepseek-ai/dsh-tool-web'
+`
+  assert.deepEqual(extractPatchDeepseekSpecifiers(yml), ['@deepseek-ai/dsh-tool-web'])
+})
+
+test('self-check fails closed on missing profile manifest and produces AI brief', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dpg-sc-'))
+  try {
+    const sc = runSelfCheck({ profileDir: tmp })
+    assert.equal(sc.ok, false)
+    assert.ok(sc.brief.includes('自检失败诊断'))
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('full audit classifies native / bridged / broken, syncs compatibility.json, and revives on update', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dpg-audit-'))
+  const profileDir = path.join(tmp, 'profiles', 'desktop')
+  const guardDir = path.join(tmp, 'plugin-guard')
+  fs.mkdirSync(path.join(profileDir, 'node_modules', 'demo-native'), { recursive: true })
+  fs.mkdirSync(path.join(profileDir, 'node_modules', 'demo-bridged'), { recursive: true })
+  fs.mkdirSync(path.join(profileDir, 'node_modules', 'demo-broken'), { recursive: true })
+
+  fs.writeFileSync(path.join(profileDir, 'package.json'), JSON.stringify({
+    name: 'dsh-profile-desktop',
+    dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', 'demo-native', 'demo-bridged', 'demo-broken'] } },
+    dependencies: {
+      'demo-native': '1.0.0',
+      'demo-bridged': '2.0.0',
+      'demo-broken': '0.1.0',
+    },
+  }, null, 2))
+
+  fs.writeFileSync(path.join(profileDir, 'node_modules', 'demo-native', 'package.json'), JSON.stringify({
+    name: 'demo-native',
+    version: '1.0.0',
+  }))
+  fs.writeFileSync(path.join(profileDir, 'node_modules', 'demo-bridged', 'package.json'), JSON.stringify({
+    name: 'demo-bridged',
+    version: '2.0.0',
+    engines: { dsh: '>=0.2.0 <0.3.0' },
+  }))
+  fs.writeFileSync(path.join(profileDir, 'node_modules', 'demo-broken', 'package.json'), JSON.stringify({
+    name: 'demo-broken',
+    version: '0.1.0',
+    dsh: { bundle: { patch: './cordis.patch.yml' } },
+  }))
+  fs.writeFileSync(
+    path.join(profileDir, 'node_modules', 'demo-broken', 'cordis.patch.yml'),
+    `- insert:\n    - id: x\n      name: '@deepseek-ai/dsh-workflow-ptc'\n`
+  )
+  fs.writeFileSync(path.join(profileDir, 'pnpm-workspace.yaml'), 'packages:\n  - .\nminimumReleaseAgeExclude:\n  - foo@1.0.0\n')
+
+  try {
+    const sc = runSelfCheck({ profileDir })
+    assert.equal(sc.ok, true, JSON.stringify(sc.failed))
+    const rtVer = sc.runtimeVersion
+
+    const state = await runFullAudit({ profileDir, guardDir, selfCheck: sc, writeChanges: true })
+    const byId = Object.fromEntries(state.plugins.map(p => [p.id, p]))
+    assert.equal(byId['demo-native'].status, 'native')
+    assert.equal(byId['demo-bridged'].status, 'bridged')
+    assert.equal(byId['demo-broken'].status, 'paused')
+    assert.equal(byId['demo-broken'].pauseKind, 'auto')
+
+    // compatibility.json should include demo-bridged@2.0.0 for rtVer
+    const compat = readJsonSafe(path.join(profileDir, 'compatibility.json'))
+    assert.deepEqual(compat['demo-bridged@2.0.0'], [rtVer])
+    assert.equal(compat['demo-broken@0.1.0'], undefined)
+    assert.equal(state.pendingRestart, true)
+
+    // demo-broken should have been safely removed from bundles (kept in dependencies)
+    const updatedPkg = readJsonSafe(path.join(profileDir, 'package.json'))
+    assert.equal(updatedPkg.dsh.profile.bundles.includes('demo-broken'), false)
+    assert.equal(updatedPkg.dependencies['demo-broken'], '0.1.0')
+
+    // Manual pause on demo-bridged, then bump version -> auto-revive!
+    pausePluginManual({ profileDir, guardDir, pkgName: 'demo-bridged', reason: '按钮歪了' })
+    const pausedState = await runFullAudit({ profileDir, guardDir, selfCheck: sc, writeChanges: true })
+    assert.equal(pausedState.plugins.find(p => p.id === 'demo-bridged').status, 'paused')
+
+    // Simulate plugin author releasing 2.0.1 supporting 0.4.x
+    fs.writeFileSync(path.join(profileDir, 'node_modules', 'demo-bridged', 'package.json'), JSON.stringify({
+      name: 'demo-bridged',
+      version: '2.0.1',
+      engines: { dsh: '>=0.4.0-alpha.1 <0.5.0-0' },
+    }))
+    const revivedState = await runFullAudit({ profileDir, guardDir, selfCheck: sc, writeChanges: true })
+    assert.equal(revivedState.plugins.find(p => p.id === 'demo-bridged').status, 'native')
+
+    // plugins.md round-trip
+    const md = generatePluginsMarkdown(updatedPkg, state.quarantine)
+    const parsed = parsePluginsMarkdown(md)
+    assert.ok(parsed.some(x => x.name === 'demo-bridged'))
+    assert.ok(parsed.some(x => x.name === 'demo-broken'))
+
+    // minimumReleaseAgeExclude helper
+    const excl = addReleaseAgeExclude(profileDir, 'dsh-opencode-go@0.7.12')
+    assert.equal(excl.changed, true)
+    assert.ok(fs.readFileSync(path.join(profileDir, 'pnpm-workspace.yaml'), 'utf8').includes('dsh-opencode-go@0.7.12'))
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('client.js has valid JavaScript syntax', () => {
+  const code = fs.readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  assert.doesNotThrow(() => new Function(code))
+})

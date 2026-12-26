@@ -1,0 +1,362 @@
+/**
+ * 宿主 HTTP 路由注册（挂载在同源 /api/plugin-guard/* 下）
+ */
+import fs from 'node:fs'
+import path from 'node:path'
+import { spawn } from 'node:child_process'
+import {
+  addReleaseAgeExclude,
+  buildPluginBrief,
+  parsePluginsMarkdown,
+  pausePluginManual,
+  recordRuntimeError,
+  resumePluginManual,
+  runFullAudit,
+} from '../core/checker.js'
+import {
+  DEFAULT_PRIVATE_REPO,
+  ensurePrivatePluginsRepo,
+  pullPluginsMdFromGithub,
+  pushPluginsMdToGithub,
+  verifyGithubToken,
+} from '../core/github.js'
+import { runSelfCheck } from '../core/selfcheck.js'
+import {
+  clearGithubAuth,
+  loadGithubAuth,
+  loadGuardState,
+  readJsonSafe,
+  saveGithubAuth,
+} from '../core/storage.js'
+import { scheduleDesktopRestart } from './restart.js'
+
+export const ROUTE_PREFIX = '/api/plugin-guard'
+const HEADERS = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }
+
+const json = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: HEADERS })
+const ok = value => json({ ok: true, value })
+const fail = (code, message, status = 200) => json({ ok: false, error: { code, message } }, status)
+
+async function readBody(request) {
+  try {
+    const text = await request.text()
+    if (!text) return {}
+    const parsed = JSON.parse(text)
+    return parsed && typeof parsed === 'object' ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+function readPluginsMdFile(guardDir) {
+  const fp = path.join(guardDir, 'plugins.md')
+  return fs.existsSync(fp) ? fs.readFileSync(fp, 'utf8') : ''
+}
+
+function sanitizeGithubStatus(auth, guardDir) {
+  if (!auth || !auth.token || !auth.login) {
+    return { connected: false, login: null, repo: null, lastPushedAt: null, hasUnsyncedChanges: false }
+  }
+  const currentMd = readPluginsMdFile(guardDir)
+  const hasUnsyncedChanges = auth.lastPushedContent !== undefined && auth.lastPushedContent !== currentMd
+  return {
+    connected: true,
+    login: auth.login,
+    repo: `${auth.login}/${auth.repoName || DEFAULT_PRIVATE_REPO}`,
+    repoUrl: auth.repoUrl || `https://github.com/${auth.login}/${auth.repoName || DEFAULT_PRIVATE_REPO}`,
+    lastPushedAt: auth.lastPushedAt || null,
+    hasUnsyncedChanges,
+  }
+}
+
+function safeGet(ctx, name) {
+  if (!ctx) return undefined
+  try {
+    if (typeof ctx.get === 'function') return ctx.get(name)
+  } catch { /* ignore */ }
+  try {
+    return ctx[name]
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * 调用宿主 pluginManager（如果可用）安装单个插件
+ */
+async function installPluginViaHost(ctx, spec) {
+  const pm = safeGet(ctx, 'pluginManager')
+  if (pm && typeof pm.install === 'function') {
+    await pm.install(spec)
+    return { method: 'host-plugin-manager', spec }
+  }
+  // 兜底：若宿主未暴露 install 方法，返回明确提示
+  throw new Error(`当前宿主未开放自动安装接口，请在「添加插件」框中输入 ${spec} 直接安装（已为你放行 24h 观察期）。`)
+}
+
+export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
+  const connection = safeGet(ctx, 'connection')
+  if (!connection?.fetch?.register) {
+    logger?.warn?.('[dsh-plugin-guard] connection.fetch.register 不可用')
+    return () => {}
+  }
+
+  async function doAudit(writeChanges = true) {
+    const selfCheck = runSelfCheck({ profileDir, hostContext: ctx })
+    return runFullAudit({
+      profileDir,
+      guardDir,
+      selfCheck,
+      hostContext: ctx,
+      writeChanges,
+    })
+  }
+
+  const routes = [
+    {
+      path: `${ROUTE_PREFIX}/state`,
+      methods: ['GET'],
+      requestBody: 'buffered',
+      fetch: async () => {
+        const state = loadGuardState(guardDir)
+        const auth = loadGithubAuth(guardDir)
+        return ok({
+          ...state,
+          pluginsMd: readPluginsMdFile(guardDir),
+          github: sanitizeGithubStatus(auth, guardDir),
+        })
+      },
+    },
+    {
+      path: `${ROUTE_PREFIX}/recheck`,
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: async () => {
+        try {
+          const state = await doAudit(true)
+          const auth = loadGithubAuth(guardDir)
+          return ok({
+            ...state,
+            pluginsMd: readPluginsMdFile(guardDir),
+            github: sanitizeGithubStatus(auth, guardDir),
+          })
+        } catch (err) {
+          return fail('recheck-failed', err instanceof Error ? err.message : String(err))
+        }
+      },
+    },
+    {
+      path: `${ROUTE_PREFIX}/pause`,
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: async request => {
+        const body = await readBody(request)
+        const id = typeof body.id === 'string' ? body.id.trim() : ''
+        if (!id) return fail('invalid-input', '缺少插件名 id')
+        const selfCheck = runSelfCheck({ profileDir, hostContext: ctx })
+        if (!selfCheck.ok) return fail('selfcheck-locked', '本插件自检未通过，已锁定配置写入')
+        try {
+          pausePluginManual({ profileDir, guardDir, pkgName: id, reason: body.reason })
+          const state = await doAudit(true)
+          return ok(state)
+        } catch (err) {
+          return fail('pause-failed', err instanceof Error ? err.message : String(err))
+        }
+      },
+    },
+    {
+      path: `${ROUTE_PREFIX}/resume`,
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: async request => {
+        const body = await readBody(request)
+        const id = typeof body.id === 'string' ? body.id.trim() : ''
+        if (!id) return fail('invalid-input', '缺少插件名 id')
+        const selfCheck = runSelfCheck({ profileDir, hostContext: ctx })
+        if (!selfCheck.ok) return fail('selfcheck-locked', '本插件自检未通过，已锁定配置写入')
+        try {
+          resumePluginManual({ profileDir, guardDir, pkgName: id })
+          const state = await doAudit(true)
+          return ok(state)
+        } catch (err) {
+          return fail('resume-failed', err instanceof Error ? err.message : String(err))
+        }
+      },
+    },
+    {
+      path: `${ROUTE_PREFIX}/report-error`,
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: async request => {
+        const body = await readBody(request)
+        const id = typeof body.id === 'string' ? body.id.trim() : ''
+        if (!id) return fail('invalid-input', '缺少插件名 id')
+        const rec = recordRuntimeError({ guardDir, pkgName: id, message: body.message })
+        return ok(rec)
+      },
+    },
+    {
+      path: `${ROUTE_PREFIX}/brief`,
+      methods: ['GET'],
+      requestBody: 'buffered',
+      fetch: async request => {
+        const url = new URL(request.url, 'http://localhost')
+        const id = url.searchParams.get('id') || ''
+        const state = loadGuardState(guardDir)
+        if (id === '__self__') {
+          return ok({ brief: state.selfCheck?.brief || '当前自检正常。' })
+        }
+        return ok({ brief: buildPluginBrief(state, id) })
+      },
+    },
+    {
+      path: `${ROUTE_PREFIX}/install-exact`,
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: async request => {
+        const body = await readBody(request)
+        const spec = typeof body.spec === 'string' ? body.spec.trim() : ''
+        const selfCheck = runSelfCheck({ profileDir, hostContext: ctx })
+        if (!selfCheck.ok) return fail('selfcheck-locked', '本插件自检未通过，已锁定配置写入')
+        try {
+          const excl = addReleaseAgeExclude(profileDir, spec)
+          let installed = false
+          let note = `已将 ${excl.entry} 加入 24h 观察期白名单。`
+          try {
+            await installPluginViaHost(ctx, spec)
+            installed = true
+            note = `已跳过 24h 观察期并安装 ${spec}，请重启或刷新生效。`
+          } catch (e) {
+            note = `${note} ${e instanceof Error ? e.message : String(e)}`
+          }
+          return ok({ excluded: excl.entry, installed, note })
+        } catch (err) {
+          return fail('install-exact-failed', err instanceof Error ? err.message : String(err))
+        }
+      },
+    },
+    {
+      path: `${ROUTE_PREFIX}/restart`,
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: async () => {
+        const res = scheduleDesktopRestart()
+        return ok(res)
+      },
+    },
+    {
+      path: `${ROUTE_PREFIX}/github/connect`,
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: async request => {
+        const body = await readBody(request)
+        const token = typeof body.token === 'string' ? body.token.trim() : ''
+        const repoName = typeof body.repoName === 'string' && body.repoName.trim()
+          ? body.repoName.trim()
+          : DEFAULT_PRIVATE_REPO
+        try {
+          const user = await verifyGithubToken(token)
+          const repo = await ensurePrivatePluginsRepo(token, user.login, repoName)
+          const auth = {
+            token,
+            login: user.login,
+            repoName,
+            repoUrl: repo.htmlUrl,
+            connectedAt: new Date().toISOString(),
+            lastPushedAt: null,
+          }
+          saveGithubAuth(guardDir, auth)
+          return ok({
+            github: sanitizeGithubStatus(auth, guardDir),
+            repoCreated: repo.created,
+            private: repo.private,
+          })
+        } catch (err) {
+          return fail('github-connect-failed', err instanceof Error ? err.message : String(err))
+        }
+      },
+    },
+    {
+      path: `${ROUTE_PREFIX}/github/disconnect`,
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: async () => {
+        clearGithubAuth(guardDir)
+        return ok({ connected: false })
+      },
+    },
+    {
+      path: `${ROUTE_PREFIX}/github/push`,
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: async () => {
+        const auth = loadGithubAuth(guardDir)
+        if (!auth?.token || !auth?.login) {
+          return fail('github-not-connected', '请先授权登录 GitHub 账号')
+        }
+        try {
+          // 推送前先同步一次最新 plugins.md
+          await doAudit(false)
+          const content = readPluginsMdFile(guardDir)
+          const res = await pushPluginsMdToGithub({
+            token: auth.token,
+            owner: auth.login,
+            repoName: auth.repoName || DEFAULT_PRIVATE_REPO,
+            content,
+          })
+          auth.lastPushedAt = res.pushedAt
+          auth.lastPushedContent = content
+          saveGithubAuth(guardDir, auth)
+          return ok({ ...res, github: sanitizeGithubStatus(auth, guardDir) })
+        } catch (err) {
+          return fail('github-push-failed', err instanceof Error ? err.message : String(err))
+        }
+      },
+    },
+    {
+      path: `${ROUTE_PREFIX}/github/pull`,
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: async () => {
+        const auth = loadGithubAuth(guardDir)
+        if (!auth?.token || !auth?.login) {
+          return fail('github-not-connected', '请先授权登录 GitHub 账号')
+        }
+        try {
+          const pulled = await pullPluginsMdFromGithub({
+            token: auth.token,
+            owner: auth.login,
+            repoName: auth.repoName || DEFAULT_PRIVATE_REPO,
+          })
+          const parsed = parsePluginsMarkdown(pulled.content)
+          const pkg = readJsonSafe(path.join(profileDir, 'package.json'), {}) || {}
+          const installed = new Set(Object.keys(pkg.dependencies || {}))
+          const missing = parsed.filter(item => !installed.has(item.name))
+          return ok({
+            repo: pulled.repo,
+            content: pulled.content,
+            totalCount: parsed.length,
+            missing,
+          })
+        } catch (err) {
+          return fail('github-pull-failed', err instanceof Error ? err.message : String(err))
+        }
+      },
+    },
+  ]
+
+  const disposers = []
+  for (const r of routes) {
+    try {
+      const dispose = connection.fetch.register(r)
+      if (typeof dispose === 'function') disposers.push(dispose)
+    } catch (err) {
+      logger?.warn?.(`[dsh-plugin-guard] 注册路由 ${r.path} 失败:`, err)
+    }
+  }
+  return () => {
+    for (const d of disposers) {
+      try { d() } catch { /* ignore */ }
+    }
+  }
+}

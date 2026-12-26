@@ -1,0 +1,524 @@
+/**
+ * 核心体检、自动通行证续签（compatibility.json）、隔离暂停、自动复活与 plugins.md 生成引擎
+ */
+import fs from 'node:fs'
+import path from 'node:path'
+import { hasBuiltinSpecifier } from './asar.js'
+import { evaluateUnmetRequirements, isExactSemver } from './semver.js'
+import {
+  loadGuardState,
+  readJsonSafe,
+  saveGuardState,
+  writeFileAtomic,
+  writeJsonAtomic,
+} from './storage.js'
+
+const SELF_PKG_NAME = 'dsh-plugin-guard'
+
+/**
+ * 扫描文本中引用的 @deepseek-ai/* 模块名（仅静态提取未注释、未 disabled 的行）
+ */
+export function extractPatchDeepseekSpecifiers(ymlText) {
+  const results = []
+  const lines = String(ymlText || '').replace(/\r\n/g, '\n').split('\n')
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]
+    if (/^\s*#/.test(line)) continue
+    const m = line.match(/^\s*(?:-\s*)?name:\s*['"]?(@deepseek-ai\/[a-zA-Z0-9._/-]+)['"]?\s*$/)
+    if (!m) continue
+    const spec = m[1]
+    // 检查紧邻后几行同缩进级别是否显式写了 disabled: true
+    const indent = line.match(/^(\s*)/)[1].length
+    let isDisabled = false
+    for (let j = i + 1; j < Math.min(lines.length, i + 8); j++) {
+      const next = lines[j]
+      if (!next.trim() || /^\s*#/.test(next)) continue
+      const nextIndent = next.match(/^(\s*)/)[1].length
+      if (nextIndent < indent || (nextIndent === indent && /^\s*-/.test(next))) break
+      if (/^\s*disabled:\s*true\b/.test(next)) {
+        isDisabled = true
+        break
+      }
+    }
+    if (!isDisabled) results.push(spec)
+  }
+  return [...new Set(results)]
+}
+
+/**
+ * 静态扫描插件入口 JS 文件对 @deepseek-ai/* 的直接 import / require
+ */
+function extractJsDeepseekSpecifiers(pkgDir, manifest) {
+  const specs = new Set()
+  const candidates = []
+  if (typeof manifest.main === 'string') candidates.push(manifest.main)
+  if (manifest.exports && typeof manifest.exports === 'object') {
+    const dot = manifest.exports['.']
+    if (typeof dot === 'string') candidates.push(dot)
+    else if (dot && typeof dot.default === 'string') candidates.push(dot.default)
+  }
+  for (const rel of [...new Set(candidates)]) {
+    const full = path.join(pkgDir, rel)
+    try {
+      if (!fs.existsSync(full) || !fs.statSync(full).isFile()) continue
+      if (fs.statSync(full).size > 2 * 1024 * 1024) continue
+      const code = fs.readFileSync(full, 'utf8')
+      for (const m of code.matchAll(/(?:from\s+|import\s*\(|require\s*\()\s*['"](@deepseek-ai\/[a-zA-Z0-9._/-]+)['"]/g)) {
+        specs.add(m[1])
+      }
+    } catch { /* ignore */ }
+  }
+  return [...specs]
+}
+
+/**
+ * 检查某个插件的静态契约（对照当前真实 app.asar 内置模块表）
+ */
+function staticContractCheck(pkgName, pkgDir, manifest, builtinPackages, userPatchText) {
+  const missing = new Set()
+
+  // 1. 检查插件自带的 cordis.patch.yml
+  const bundlePatchRel = manifest.dsh?.bundle?.patch
+  if (typeof bundlePatchRel === 'string') {
+    const patchFull = path.join(pkgDir, bundlePatchRel)
+    if (fs.existsSync(patchFull)) {
+      const yml = fs.readFileSync(patchFull, 'utf8')
+      // 若该插件声明了某个 preset-* 且用户的 cordis.patch.yml 已经按同 id 永久覆盖了它，则以用户覆盖为准
+      const declaredPresetIds = [...yml.matchAll(/^\s*-\s*id:\s*(preset-[a-zA-Z0-9_-]+)/gm)].map(m => m[1])
+      const allPresetsOverridden = declaredPresetIds.length > 0 && declaredPresetIds.every(pid =>
+        new RegExp(`^\\s*-\\s*id:\\s*${pid}\\b`, 'm').test(userPatchText || '')
+      )
+      if (!allPresetsOverridden) {
+        for (const spec of extractPatchDeepseekSpecifiers(yml)) {
+          if (!hasBuiltinSpecifier(builtinPackages, spec)) missing.add(spec)
+        }
+      }
+    }
+  }
+
+  // 2. 检查入口 JS 的直接内置依赖导入
+  for (const spec of extractJsDeepseekSpecifiers(pkgDir, manifest)) {
+    if (!hasBuiltinSpecifier(builtinPackages, spec)) missing.add(spec)
+  }
+
+  return [...missing]
+}
+
+/**
+ * 生成干净、跨设备可移植的 plugins.md 清单（不含任何本机路径）
+ */
+export function generatePluginsMarkdown(pkgManifest, quarantineMap = {}) {
+  const bundles = new Set(pkgManifest?.dsh?.profile?.bundles || [])
+  const deps = pkgManifest?.dependencies || {}
+  const lines = [
+    '# 我的 DeepSeek Harness 插件清单 (plugins.md)',
+    '',
+    '> 由 `dsh-plugin-guard` 自动维护 · 不含任何本机路径 · 换新电脑后可在「兼容状态」页一键恢复',
+    '',
+    '## 已启用第三方插件',
+  ]
+
+  const allNames = [...new Set([...bundles, ...Object.keys(quarantineMap)])]
+    .filter(n => !n.startsWith('@deepseek-ai/') && n !== SELF_PKG_NAME)
+    .sort((a, b) => a.localeCompare(b))
+
+  if (allNames.length === 0) {
+    lines.push('- (暂无第三方插件)')
+  } else {
+    for (const name of allNames) {
+      const rawSpec = deps[name] || ''
+      let installSpec = name
+      if (rawSpec.startsWith('github:') || rawSpec.startsWith('git+https://') || rawSpec.startsWith('https://')) {
+        installSpec = rawSpec
+      }
+      const note = quarantineMap[name] ? '  # (本机当前已暂停)' : ''
+      lines.push(`- ${name} | ${installSpec}${note}`)
+    }
+  }
+
+  lines.push('')
+  return lines.join('\n')
+}
+
+/**
+ * 解析 plugins.md 清单，用于换新电脑一键恢复
+ */
+export function parsePluginsMarkdown(mdText) {
+  const items = []
+  for (const rawLine of String(mdText || '').replace(/\r\n/g, '\n').split('\n')) {
+    const line = rawLine.replace(/#.*$/, '').trim()
+    if (!line.startsWith('- ')) continue
+    const body = line.slice(2).trim()
+    if (!body || body.startsWith('(')) continue
+    const parts = body.split('|').map(s => s.trim()).filter(Boolean)
+    const name = parts[0]
+    const spec = parts[1] || name
+    if (name && name !== SELF_PKG_NAME) {
+      items.push({ name, spec })
+    }
+  }
+  return items
+}
+
+/**
+ * 读取/修改 compatibility.json（带备份 + 原子写）
+ */
+function syncCompatibilityFile(profileDir, runtimeVersion, desiredBridgedKeys, removeKeys) {
+  const compatPath = path.join(profileDir, 'compatibility.json')
+  const current = readJsonSafe(compatPath, {}) || {}
+  const next = {}
+  let changed = false
+  let newlyGranted = 0
+
+  for (const [k, v] of Object.entries(current)) {
+    if (Array.isArray(v)) next[k] = [...v]
+  }
+
+  // 1. 为每个通过体检的跨版插件写入当前精确 DSH 版本通行证
+  for (const key of desiredBridgedKeys) {
+    const arr = Array.isArray(next[key]) ? next[key] : []
+    if (!arr.includes(runtimeVersion)) {
+      arr.push(runtimeVersion)
+      next[key] = arr
+      changed = true
+      newlyGranted++
+    }
+  }
+
+  // 2. 清理已原生兼容或已暂停插件的当前版本通行证
+  for (const key of removeKeys) {
+    if (!Array.isArray(next[key])) continue
+    const filtered = next[key].filter(v => v !== runtimeVersion)
+    if (filtered.length !== next[key].length) {
+      changed = true
+      if (filtered.length === 0) delete next[key]
+      else next[key] = filtered
+    }
+  }
+
+  if (changed) {
+    const sorted = {}
+    for (const k of Object.keys(next).sort()) sorted[k] = next[k]
+    writeJsonAtomic(compatPath, sorted, { backup: true })
+  }
+  return { changed, newlyGranted }
+}
+
+/**
+ * 从 package.json 的 dsh.profile.bundles 中安全停用或重新启用某个插件（保留 dependencies 与全部配置）
+ */
+function setBundleEnabled(profileDir, pkgName, enabled) {
+  const pkgPath = path.join(profileDir, 'package.json')
+  const pkg = readJsonSafe(pkgPath, null)
+  if (!pkg || !Array.isArray(pkg.dsh?.profile?.bundles)) {
+    throw new Error('无法读取 profile package.json 的 bundles 列表')
+  }
+  const bundles = pkg.dsh.profile.bundles
+  const exists = bundles.includes(pkgName)
+  if (enabled && !exists) {
+    bundles.push(pkgName)
+    writeJsonAtomic(pkgPath, pkg, { backup: true })
+    return true
+  }
+  if (!enabled && exists) {
+    pkg.dsh.profile.bundles = bundles.filter(b => b !== pkgName)
+    writeJsonAtomic(pkgPath, pkg, { backup: true })
+    return true
+  }
+  return false
+}
+
+/**
+ * 往 pnpm-workspace.yaml 的 minimumReleaseAgeExclude 添加精确版本豁免（解决刚发不满24小时被降级的问题）
+ */
+export function addReleaseAgeExclude(profileDir, exactSpec) {
+  const wsPath = path.join(profileDir, 'pnpm-workspace.yaml')
+  if (!fs.existsSync(wsPath)) {
+    throw new Error(`未找到 ${wsPath}`)
+  }
+  const cleaned = String(exactSpec || '').trim()
+  if (!cleaned || !cleaned.includes('@') || /[\r\n]/.test(cleaned)) {
+    throw new Error('请输入带精确版本号的包名，例如 dsh-opencode-go@0.7.12')
+  }
+  const raw = fs.readFileSync(wsPath, 'utf8').replace(/\r\n/g, '\n')
+  const entryLine = cleaned.startsWith('@') ? `  - '${cleaned}'` : `  - ${cleaned}`
+  if (raw.includes(cleaned)) return { changed: false, entry: cleaned }
+
+  let updated
+  if (/^minimumReleaseAgeExclude:\s*$/m.test(raw)) {
+    updated = raw.replace(/^minimumReleaseAgeExclude:\s*$/m, `minimumReleaseAgeExclude:\n${entryLine}`)
+  } else {
+    updated = raw.trimEnd() + `\nminimumReleaseAgeExclude:\n${entryLine}\n`
+  }
+  writeFileAtomic(wsPath, updated, { backup: true })
+  return { changed: true, entry: cleaned }
+}
+
+/**
+ * 主体检与自动同步入口
+ */
+export async function runFullAudit({
+  profileDir,
+  guardDir,
+  selfCheck,
+  hostContext = null,
+  writeChanges = true,
+}) {
+  const prevState = loadGuardState(guardDir)
+
+  // Fail-closed：自检失败时绝对不写任何配置文件
+  if (!selfCheck || !selfCheck.ok || !selfCheck.runtime) {
+    const failedState = {
+      ...prevState,
+      lastRunAt: new Date().toISOString(),
+      selfCheck: {
+        ok: false,
+        checkedAt: selfCheck?.checkedAt || new Date().toISOString(),
+        checks: selfCheck?.checks || [],
+        failed: selfCheck?.failed || [],
+        brief: selfCheck?.brief || '自检失败',
+      },
+      pendingRestart: false,
+    }
+    saveGuardState(guardDir, failedState)
+    return failedState
+  }
+
+  const { runtimeVersion, builtinPackages } = selfCheck.runtime
+  const pkgPath = path.join(profileDir, 'package.json')
+  const pkg = readJsonSafe(pkgPath, {}) || {}
+  const enabledBundles = new Set(pkg.dsh?.profile?.bundles || [])
+  const deps = pkg.dependencies || {}
+  const userPatchPath = path.join(profileDir, 'cordis.patch.yml')
+  const userPatchText = fs.existsSync(userPatchPath) ? fs.readFileSync(userPatchPath, 'utf8') : ''
+
+  const quarantine = { ...(prevState.quarantine || {}) }
+  const runtimeErrors = { ...(prevState.runtimeErrors || {}) }
+
+  // 收集当前运行时预设异常（如在宿主内且 agentPresets 可用，使用 ctx.get 安全读取）
+  const brokenPresets = []
+  try {
+    const ap = typeof hostContext?.get === 'function' ? hostContext.get('agentPresets') : hostContext?.agentPresets
+    if (ap && typeof ap.compositionInventory === 'function') {
+      const inv = await ap.compositionInventory()
+      for (const item of inv || []) {
+        if (item.broken) {
+          brokenPresets.push({ id: item.id, name: item.name || item.id, reason: String(item.broken) })
+        }
+      }
+    }
+  } catch { /* ignore optional runtime service */ }
+
+  // 要体检的目标：全部已启用第三方插件 + 隔离清单里仍在 dependencies 里的插件
+  const targetNames = [...new Set([
+    ...[...enabledBundles].filter(b => !b.startsWith('@deepseek-ai/') && b !== SELF_PKG_NAME),
+    ...Object.keys(quarantine).filter(q => Object.hasOwn(deps, q)),
+  ])].sort((a, b) => a.localeCompare(b))
+
+  const desiredBridgedKeys = []
+  const removeCompatKeys = []
+  const pluginResults = []
+  // 同一宿主进程内保留待重启提示；若宿主 PID 已变化说明刚刚完成重启，重置为 false
+  const sameHostProcess = prevState.lastHostPid !== undefined && prevState.lastHostPid === process.pid
+  let needRestart = sameHostProcess ? Boolean(prevState.pendingRestart) : false
+
+  for (const name of targetNames) {
+    const pkgDir = path.join(profileDir, 'node_modules', ...name.split('/'))
+    const manifest = readJsonSafe(path.join(pkgDir, 'package.json'), null)
+    const installedVer = manifest?.version || '0.0.0'
+    const compatKey = isExactSemver(installedVer) ? `${name}@${installedVer}` : null
+    const declared = manifest?.engines?.dsh
+      ? `engines.dsh: ${manifest.engines.dsh}`
+      : Object.keys(manifest?.peerDependencies || {}).some(k => k === '@deepseek-ai/dsh' || k.startsWith('@deepseek-ai/dsh-'))
+      ? 'peerDependencies 限定'
+      : '无版本上限'
+
+    // 1. 自动复活判定：如果插件之前被暂停，但磁盘上已更新到了新版本，清除旧暂停记录重审
+    const qRec = quarantine[name]
+    if (qRec && qRec.version && qRec.version !== installedVer) {
+      delete quarantine[name]
+      if (writeChanges) {
+        setBundleEnabled(profileDir, name, true)
+        enabledBundles.add(name)
+        needRestart = true
+      }
+    }
+
+    const activeQ = quarantine[name]
+    const unmet = manifest ? evaluateUnmetRequirements(manifest, runtimeVersion) : {}
+    const versionMismatch = Object.keys(unmet).length > 0
+    const missingModules = manifest
+      ? staticContractCheck(name, pkgDir, manifest, builtinPackages, userPatchText)
+      : []
+
+    let status = 'native'
+    let pauseKind = null
+    let reason = `原生兼容当前 DSH ${runtimeVersion}，无需任何干预。`
+
+    if (!manifest) {
+      status = 'paused'
+      pauseKind = 'auto'
+      reason = `本地 node_modules 中未找到 ${name} 的安装目录，已暂停。`
+    } else if (activeQ && activeQ.kind === 'manual') {
+      status = 'paused'
+      pauseKind = 'manual'
+      reason = activeQ.reason || '你手动标记为使用中存在小 bug，已暂时停用（保留配置，插件发新版时自动复查）。'
+      if (compatKey) removeCompatKeys.push(compatKey)
+    } else if (missingModules.length > 0) {
+      status = 'paused'
+      pauseKind = 'auto'
+      reason = `静态体检发现引用了当前 DSH ${runtimeVersion} 已移除的内置模块：${missingModules.join('、')}。已自动暂停保护软件稳定。`
+      quarantine[name] = {
+        version: installedVer,
+        kind: 'auto',
+        reason,
+        at: new Date().toISOString(),
+        dshVersion: runtimeVersion,
+      }
+      if (writeChanges && enabledBundles.has(name)) {
+        setBundleEnabled(profileDir, name, false)
+        needRestart = true
+      }
+      if (compatKey) removeCompatKeys.push(compatKey)
+    } else if (versionMismatch) {
+      // 版本号过时，但静态体检通过 → 跨版放行！
+      delete quarantine[name]
+      status = 'bridged'
+      const reqStr = Object.entries(unmet).map(([k, v]) => `${k} (${v})`).join(', ')
+      reason = `仅版本号声明过旧（要求 ${reqStr}），静态体检通过，已自动签发 ${runtimeVersion} 通行证放行。`
+      if (compatKey) desiredBridgedKeys.push(compatKey)
+      if (writeChanges && !enabledBundles.has(name)) {
+        setBundleEnabled(profileDir, name, true)
+        needRestart = true
+      }
+    } else {
+      delete quarantine[name]
+      status = 'native'
+      if (compatKey) removeCompatKeys.push(compatKey)
+    }
+
+    const rtErr = runtimeErrors[name] || null
+    pluginResults.push({
+      id: name,
+      version: installedVer,
+      declared,
+      source: deps[name] || 'npm',
+      status, // native | bridged | paused
+      pauseKind,
+      reason,
+      missingModules,
+      runtimeErrorCount: rtErr?.count || 0,
+      lastRuntimeError: rtErr?.lastMessage || null,
+    })
+  }
+
+  let newlyGranted = 0
+  if (writeChanges) {
+    const syncRes = syncCompatibilityFile(profileDir, runtimeVersion, desiredBridgedKeys, removeCompatKeys)
+    newlyGranted = syncRes.newlyGranted
+    if (newlyGranted > 0) needRestart = true
+  }
+
+  // 生成最新 plugins.md 落盘
+  const latestPkg = readJsonSafe(pkgPath, pkg) || pkg
+  const pluginsMd = generatePluginsMarkdown(latestPkg, quarantine)
+  writeFileAtomic(path.join(guardDir, 'plugins.md'), pluginsMd)
+
+  // 生成可读体检报告 report.md（兜底：哪怕界面看不到，直接读文件一目了然）
+  const reportLines = [
+    `# DSH 插件守护体检报告 (${runtimeVersion})`,
+    `> 体检时间：${new Date().toISOString()}`,
+    '',
+    ...pluginResults.map(p => {
+      const icon = p.status === 'paused' ? '🔴' : p.status === 'bridged' ? '🟡' : '🟢'
+      return `- ${icon} **${p.id}@${p.version}**：${p.reason}`
+    }),
+    '',
+  ]
+  writeFileAtomic(path.join(guardDir, 'report.md'), reportLines.join('\n'))
+
+  const nextState = {
+    version: 1,
+    lastRunAt: new Date().toISOString(),
+    lastHostPid: process.pid,
+    lastDshVersion: runtimeVersion,
+    selfCheck: {
+      ok: true,
+      checkedAt: selfCheck.checkedAt,
+      checks: selfCheck.checks,
+      failed: [],
+      brief: null,
+    },
+    pendingRestart: needRestart,
+    pendingRestartCount: newlyGranted || prevState.pendingRestartCount || 0,
+    quarantine,
+    runtimeErrors,
+    plugins: pluginResults,
+    presets: brokenPresets,
+  }
+  saveGuardState(guardDir, nextState)
+  return nextState
+}
+
+export function pausePluginManual({ profileDir, guardDir, pkgName, reason }) {
+  const state = loadGuardState(guardDir)
+  const item = (state.plugins || []).find(p => p.id === pkgName)
+  const ver = item?.version || '0.0.0'
+  const dshVer = state.lastDshVersion || 'unknown'
+
+  setBundleEnabled(profileDir, pkgName, false)
+  if (isExactSemver(ver) && isExactSemver(dshVer)) {
+    syncCompatibilityFile(profileDir, dshVer, [], [`${pkgName}@${ver}`])
+  }
+
+  state.quarantine = state.quarantine || {}
+  state.quarantine[pkgName] = {
+    version: ver,
+    kind: 'manual',
+    reason: reason || '用户在使用中发现小 bug，手动暂停（保留配置，发新版自动复查）。',
+    at: new Date().toISOString(),
+    dshVersion: dshVer,
+  }
+  state.pendingRestart = true
+  saveGuardState(guardDir, state)
+  return state
+}
+
+export function resumePluginManual({ profileDir, guardDir, pkgName }) {
+  const state = loadGuardState(guardDir)
+  if (state.quarantine) delete state.quarantine[pkgName]
+  if (state.runtimeErrors) delete state.runtimeErrors[pkgName]
+  setBundleEnabled(profileDir, pkgName, true)
+  state.pendingRestart = true
+  saveGuardState(guardDir, state)
+  return state
+}
+
+export function recordRuntimeError({ guardDir, pkgName, message }) {
+  const state = loadGuardState(guardDir)
+  state.runtimeErrors = state.runtimeErrors || {}
+  const prev = state.runtimeErrors[pkgName] || { count: 0, lastMessage: '', lastAt: null }
+  state.runtimeErrors[pkgName] = {
+    count: prev.count + 1,
+    lastMessage: String(message || 'Unknown error').slice(0, 300),
+    lastAt: new Date().toISOString(),
+  }
+  saveGuardState(guardDir, state)
+  return state.runtimeErrors[pkgName]
+}
+
+export function buildPluginBrief(state, pkgName) {
+  const p = (state.plugins || []).find(x => x.id === pkgName)
+  if (!p) return `未在当前体检记录中找到插件 ${pkgName}。`
+  return [
+    '# DSH 插件兼容修复诊断简报',
+    `- 当前 DSH 版本：${state.lastDshVersion || '未知'}`,
+    `- 问题插件：${p.id}@${p.version}（来源：${p.source}）`,
+    `- 插件版本声明：${p.declared}`,
+    `- 当前状态：${p.status === 'paused' ? '🔴 已暂停' : p.status === 'bridged' ? '🟡 跨版放行' : '🟢 原生兼容'}`,
+    `- 体检说明：${p.reason}`,
+    ...(p.missingModules?.length ? [`- 缺失的内置模块：${p.missingModules.join(', ')}`] : []),
+    ...(p.runtimeErrorCount > 0 ? [`- 运行期捕获错误（${p.runtimeErrorCount} 次）：${p.lastRuntimeError}`] : []),
+    `- 请求：请帮我检查 ${p.id} 在 DSH ${state.lastDshVersion} 下的不兼容原因并给出修复方案。`,
+  ].join('\n')
+}

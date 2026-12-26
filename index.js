@@ -1,0 +1,115 @@
+/**
+ * dsh-plugin-guard 宿主入口（零强依赖、无版本限制、启动自检优先）
+ */
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { runFullAudit } from './src/core/checker.js'
+import { runSelfCheck } from './src/core/selfcheck.js'
+import { resolveDshHome, resolveGuardDir, resolveProfileDir } from './src/core/storage.js'
+import { installGuardRoutes } from './src/host/routes.js'
+
+export const name = 'dsh-plugin-guard'
+// 故意不声明硬性 inject，避免 DSH 未来内部服务更名导致本插件卡死在 never started
+export const inject = []
+
+function writeBootDiag(data) {
+  try {
+    fs.writeFileSync(
+      path.join(os.tmpdir(), 'dsh-plugin-guard-diag.json'),
+      JSON.stringify({ at: new Date().toISOString(), pid: process.pid, ...data }, null, 2),
+      'utf8'
+    )
+  } catch { /* ignore */ }
+}
+
+function safeGet(ctx, name) {
+  if (!ctx) return undefined
+  try {
+    if (typeof ctx.get === 'function') return ctx.get(name)
+  } catch { /* ignore */ }
+  try {
+    return ctx[name]
+  } catch {
+    return undefined
+  }
+}
+
+function resolveActiveProfileDir(ctx) {
+  try {
+    const pc = safeGet(ctx, 'profileContext')
+    if (pc && typeof pc.dir === 'string' && pc.dir.length > 0) return pc.dir
+    if (pc && typeof pc.profileDir === 'string' && pc.profileDir.length > 0) return pc.profileDir
+  } catch { /* ignore */ }
+  const dshHome = resolveDshHome()
+  return resolveProfileDir(dshHome, 'desktop')
+}
+
+export function apply(ctx) {
+  const logger = ctx?.logger || console
+  const profileDir = resolveActiveProfileDir(ctx)
+  const dshHome = path.resolve(profileDir, '..', '..')
+  const guardDir = resolveGuardDir(dshHome)
+  writeBootDiag({ stage: 'apply-enter', profileDir, guardDir })
+
+  // 1. 注册 HTTP 路由（若 connection 尚未就绪则延迟监听）
+  let disposeRoutes = () => {}
+  let routesMounted = false
+  const tryMountRoutes = scope => {
+    if (routesMounted) return
+    const conn = safeGet(scope, 'connection')
+    if (!conn?.fetch?.register) return
+    routesMounted = true
+    disposeRoutes = installGuardRoutes(scope, { profileDir, guardDir, logger })
+  }
+  if (safeGet(ctx, 'connection')?.fetch?.register) {
+    tryMountRoutes(ctx)
+  } else if (typeof ctx.inject === 'function') {
+    ctx.inject(['connection'], scope => {
+      tryMountRoutes(scope)
+      // connection 就绪后补跑一次体检，确保 host-routes 自检通过
+      void executeAudit('connection-ready', scope)
+    })
+  }
+
+  // 2. 启动立即执行一次「自检 + 静态体检 + 自动续签 compatibility.json」
+  const executeAudit = async (stage, scope = ctx) => {
+    try {
+      const selfCheck = runSelfCheck({ profileDir, hostContext: scope })
+      const state = await runFullAudit({
+        profileDir,
+        guardDir,
+        selfCheck,
+        hostContext: scope,
+        writeChanges: true,
+      })
+      if (!state.selfCheck?.ok) {
+        writeBootDiag({ stage, ok: false, failed: state.selfCheck?.failed })
+        logger.warn?.(`[dsh-plugin-guard] (${stage}) 自检失败，已主动停用自动改写：`, state.selfCheck?.failed)
+      } else {
+        const bridged = state.plugins.filter(p => p.status === 'bridged').length
+        const paused = state.plugins.filter(p => p.status === 'paused').length
+        writeBootDiag({ stage, ok: true, dsh: state.lastDshVersion, bridged, paused, pendingRestart: state.pendingRestart })
+        logger.info?.(`[dsh-plugin-guard] (${stage}) 体检完成：DSH ${state.lastDshVersion}，跨版放行 ${bridged}，已暂停 ${paused}`)
+      }
+    } catch (err) {
+      writeBootDiag({ stage, error: err instanceof Error ? err.stack || err.message : String(err) })
+      logger.warn?.(`[dsh-plugin-guard] (${stage}) 体检异常：`, err)
+    }
+  }
+
+  void executeAudit('startup')
+
+  // 3. 启动 10 秒后再做一次运行态复检（收集 agentPresets 等延迟就绪的服务状态）
+  const timer = setTimeout(() => {
+    void executeAudit('runtime-10s')
+  }, 10000)
+  if (typeof timer.unref === 'function') timer.unref()
+
+  if (typeof ctx.effect === 'function') {
+    ctx.effect(() => () => {
+      clearTimeout(timer)
+      disposeRoutes()
+    }, 'dsh-plugin-guard cleanup')
+  }
+}

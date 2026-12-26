@@ -1,0 +1,695 @@
+/**
+ * dsh-plugin-guard 客户端 UI 模块（零构建、零外部依赖）
+ *
+ * 挂载 4 个官方扩展位：
+ *   1. plugins.tab             -> 「插件」页顶部「🛡 兼容状态」总览页（三色列表 + GitHub 私有库推送 + 跳过24h安装）
+ *   2. plugins.detail.badge    -> 插件详情页标题旁的 🟡 跨版放行 / 🔴 已暂停 小徽章
+ *   3. plugins.detail.section  -> 插件详情页下方的状态小卡与「用着有小 bug，先暂停」/「恢复」/「AI 诊断」按钮
+ *   4. shell.overlay           -> 顶部提醒横幅（自检失败红条 / 升级续签后「立即重启」提示 / 黑匣子运行报错预警）
+ */
+window.__ModuleLoader__.load({
+  id: 'dsh-plugin-guard',
+  factory(require) {
+    const React = require('react')
+    const h = React.createElement
+    const { useState, useEffect, useCallback } = React
+
+    const API = '/api/plugin-guard'
+    const TAB_ID = 'dsh-plugin-guard'
+    const STYLE_ID = 'dsh-plugin-guard-styles'
+
+    // ===== 轻量样式注入（自适应浅色/深色主题） =====
+    function ensureStyles() {
+      if (typeof document === 'undefined' || document.getElementById(STYLE_ID)) return
+      const style = document.createElement('style')
+      style.id = STYLE_ID
+      style.textContent = `
+        .dpg-badge{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;font-size:11.5px;font-weight:600;line-height:1.4;border:1px solid transparent;vertical-align:middle}
+        .dpg-badge.amber{background:rgba(245,158,11,.14);color:#b45309;border-color:rgba(245,158,11,.45)}
+        .dpg-badge.red{background:rgba(239,68,68,.14);color:#b91c1c;border-color:rgba(239,68,68,.45)}
+        .dpg-badge.green{background:rgba(16,185,129,.14);color:#047857;border-color:rgba(16,185,129,.4)}
+        .dpg-badge.blue{background:rgba(59,130,246,.14);color:#1d4ed8;border-color:rgba(59,130,246,.4)}
+        .dpg-wrap{padding:18px 22px 28px;font-size:13px;color:var(--dsh-text-primary, inherit);max-width:1120px}
+        .dpg-card{border-radius:10px;padding:13px 16px;border:1px solid var(--dsh-border-subtle, rgba(128,128,128,.25));background:var(--dsh-surface-secondary, rgba(128,128,128,.06));margin-bottom:14px}
+        .dpg-card.amber{background:rgba(245,158,11,.10);border-color:rgba(245,158,11,.4)}
+        .dpg-card.red{background:rgba(239,68,68,.10);border-color:rgba(239,68,68,.4)}
+        .dpg-card.green{background:rgba(16,185,129,.09);border-color:rgba(16,185,129,.35)}
+        .dpg-row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+        .dpg-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+        .dpg-btn{border:1px solid var(--dsh-border-default, rgba(128,128,128,.35));background:var(--dsh-surface-primary, transparent);color:inherit;padding:5px 11px;border-radius:7px;font-size:12px;cursor:pointer;display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
+        .dpg-btn:hover{background:rgba(128,128,128,.12)}
+        .dpg-btn:disabled{opacity:.5;cursor:not-allowed}
+        .dpg-btn.primary{background:#2563eb;border-color:#2563eb;color:#fff;font-weight:600}
+        .dpg-btn.primary:hover{background:#1d4ed8}
+        .dpg-btn.danger{background:rgba(239,68,68,.14);border-color:rgba(239,68,68,.45);color:#dc2626;font-weight:600}
+        .dpg-btn.amber{background:rgba(245,158,11,.14);border-color:rgba(245,158,11,.45);color:#b45309;font-weight:600}
+        .dpg-btn.sm{padding:3px 9px;font-size:11.5px;border-radius:6px}
+        .dpg-kpi{padding:5px 11px;border-radius:8px;border:1px solid var(--dsh-border-subtle, rgba(128,128,128,.28));background:transparent;color:inherit;cursor:pointer;font-size:12px;font-weight:600}
+        .dpg-kpi.active{border-color:#2563eb;box-shadow:0 0 0 1px #2563eb}
+        .dpg-table{width:100%;border-collapse:separate;border-spacing:0;border:1px solid var(--dsh-border-subtle, rgba(128,128,128,.25));border-radius:10px;overflow:hidden}
+        .dpg-table th{text-align:left;font-size:11.5px;opacity:.72;padding:9px 12px;background:rgba(128,128,128,.07);border-bottom:1px solid var(--dsh-border-subtle, rgba(128,128,128,.2))}
+        .dpg-table td{padding:10px 12px;border-bottom:1px solid var(--dsh-border-subtle, rgba(128,128,128,.15));vertical-align:middle;font-size:12.5px}
+        .dpg-table tr:last-child td{border-bottom:none}
+        .dpg-input{width:100%;padding:7px 10px;border-radius:7px;border:1px solid var(--dsh-border-default, rgba(128,128,128,.35));background:var(--dsh-surface-primary, rgba(128,128,128,.06));color:inherit;font-size:12.5px;box-sizing:border-box}
+        .dpg-pre{background:#0f172a;color:#e2e8f0;padding:11px 13px;border-radius:8px;font-family:ui-monospace,Consolas,monospace;font-size:12px;white-space:pre-wrap;max-height:260px;overflow:auto;line-height:1.5}
+        .dpg-banner{position:fixed;top:10px;left:50%;transform:translateX(-50%);z-index:9999;max-width:780px;width:calc(100% - 48px);padding:10px 14px;border-radius:10px;display:flex;align-items:center;gap:10px;box-shadow:0 12px 32px rgba(0,0,0,.22);font-size:12.5px;border:1px solid transparent}
+        .dpg-banner.info{background:#eff6ff;color:#1e3a8a;border-color:#93c5fd}
+        .dpg-banner.warn{background:#fffbeb;color:#92400e;border-color:#fcd34d}
+        .dpg-banner.danger{background:#fef2f2;color:#991b1b;border-color:#fca5a5}
+        .dpg-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:#3b82f6;margin-left:3px}
+      `
+      document.head.appendChild(style)
+    }
+
+    // ===== API 通信与全局前端缓存 =====
+    let cachedState = null
+    let bannerDismissed = false
+    const listeners = new Set()
+
+    function notifyListeners() {
+      for (const fn of listeners) {
+        try { fn(cachedState) } catch { /* ignore */ }
+      }
+    }
+
+    async function apiCall(method, endpoint, body) {
+      const opts = { method, headers: { 'content-type': 'application/json' } }
+      if (body !== undefined) opts.body = JSON.stringify(body)
+      const res = await fetch(`${API}${endpoint}`, opts)
+      const data = await res.json()
+      if (!data || data.ok !== true) {
+        throw new Error(data?.error?.message || `请求失败 (${res.status})`)
+      }
+      return data.value
+    }
+
+    async function refreshState() {
+      try {
+        cachedState = await apiCall('GET', '/state')
+        notifyListeners()
+      } catch { /* host may still be booting */ }
+      return cachedState
+    }
+
+    function useGuardState() {
+      const [state, setState] = useState(cachedState)
+      useEffect(() => {
+        const fn = s => setState(s ? { ...s } : null)
+        listeners.add(fn)
+        if (!cachedState) void refreshState()
+        return () => { listeners.delete(fn) }
+      }, [])
+      return state
+    }
+
+    function subjectPkgName(subject) {
+      if (!subject || typeof subject !== 'object') return null
+      if (typeof subject.pkg?.name === 'string') return subject.pkg.name
+      if (typeof subject.name === 'string') return subject.name
+      if (typeof subject.packageName === 'string') return subject.packageName
+      return null
+    }
+
+    async function copyToClipboard(text) {
+      try {
+        await navigator.clipboard.writeText(text)
+        return true
+      } catch {
+        return false
+      }
+    }
+
+    // ===== 1. 顶部全局横幅（shell.overlay） =====
+    function TopGuardBanner() {
+      const state = useGuardState()
+      const [dismissed, setDismissed] = useState(bannerDismissed)
+      const [busy, setBusy] = useState(false)
+      const [copied, setCopied] = useState(false)
+
+      if (!state || dismissed) return null
+
+      const scFailed = state.selfCheck && state.selfCheck.ok === false
+      const bridgedWithErrors = (state.plugins || []).find(
+        p => p.status === 'bridged' && (p.runtimeErrorCount || 0) >= 2
+      )
+
+      const doRestart = async () => {
+        setBusy(true)
+        try {
+          const r = await apiCall('POST', '/restart')
+          if (!r.scheduled && r.message) window.alert(r.message)
+        } catch (err) {
+          window.alert(err.message)
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      const dismiss = () => {
+        bannerDismissed = true
+        setDismissed(true)
+      }
+
+      if (scFailed) {
+        return h('div', { className: 'dpg-banner danger' },
+          h('span', null, '🚨'),
+          h('div', { style: { flex: 1 } },
+            h('strong', null, '插件守护自检失败（已主动停用自动改写）：'),
+            ' 检测到 DSH 结构变化，为保护配置安全已停止写入。请复制诊断简报交给 AI 快速修复本插件。'
+          ),
+          h('button', {
+            className: 'dpg-btn danger sm',
+            onClick: async () => {
+              await copyToClipboard(state.selfCheck?.brief || 'dsh-plugin-guard 自检失败')
+              setCopied(true)
+              setTimeout(() => setCopied(false), 2000)
+            },
+          }, copied ? '✓ 已复制' : '📋 复制给 AI 修复'),
+          h('button', { className: 'dpg-btn sm', onClick: dismiss }, '✕')
+        )
+      }
+
+      if (state.pendingRestart) {
+        const bridgedCount = (state.plugins || []).filter(p => p.status === 'bridged').length
+        const pausedCount = (state.plugins || []).filter(p => p.status === 'paused').length
+        return h('div', { className: 'dpg-banner info' },
+          h('span', null, '🚀'),
+          h('div', { style: { flex: 1 } },
+            h('strong', null, `DSH ${state.lastDshVersion || ''} 插件体检完成：`),
+            `已自动放行 ${bridgedCount} 个跨版插件`,
+            pausedCount > 0 ? `，已隔离 ${pausedCount} 个异常插件` : '',
+            '。重启后即可生效。'
+          ),
+          h('button', { className: 'dpg-btn primary sm', disabled: busy, onClick: doRestart }, busy ? '正在重启…' : '⚡ 立即重启'),
+          h('button', { className: 'dpg-btn sm', onClick: dismiss }, '稍后')
+        )
+      }
+
+      if (bridgedWithErrors) {
+        return h('div', { className: 'dpg-banner warn' },
+          h('span', null, '🕵️'),
+          h('div', { style: { flex: 1 } },
+            h('strong', null, `黑匣子捕获运行报错：`),
+            `跨版插件 ${bridgedWithErrors.id} 连续报错 ${bridgedWithErrors.runtimeErrorCount} 次（${bridgedWithErrors.lastRuntimeError || '运行异常'}）`
+          ),
+          h('button', {
+            className: 'dpg-btn danger sm',
+            onClick: async () => {
+              await apiCall('POST', '/pause', { id: bridgedWithErrors.id, reason: `运行期报错：${bridgedWithErrors.lastRuntimeError}` })
+              await refreshState()
+              dismiss()
+            },
+          }, '一键暂停'),
+          h('button', { className: 'dpg-btn sm', onClick: dismiss }, '忽略')
+        )
+      }
+
+      return null
+    }
+
+    // ===== 2. 详情页标题旁徽章（plugins.detail.badge） =====
+    function DetailBadge({ subject }) {
+      const state = useGuardState()
+      const pkgName = subjectPkgName(subject)
+      if (!state || !pkgName) return null
+      const item = (state.plugins || []).find(p => p.id === pkgName)
+      if (!item || item.status === 'native') return null
+      if (item.status === 'paused') {
+        return h('span', { className: 'dpg-badge red' }, '🔴 已暂停')
+      }
+      return h('span', { className: 'dpg-badge amber' }, '🟡 跨版放行')
+    }
+
+    // ===== 3. 详情页状态小卡（plugins.detail.section） =====
+    function DetailSection({ subject }) {
+      const state = useGuardState()
+      const [busy, setBusy] = useState(false)
+      const [msg, setMsg] = useState('')
+      const pkgName = subjectPkgName(subject)
+      if (!state || !pkgName) return null
+      const item = (state.plugins || []).find(p => p.id === pkgName)
+      if (!item) return null
+
+      const scFailed = state.selfCheck && state.selfCheck.ok === false
+      const cardCls = item.status === 'paused' ? 'red' : item.status === 'bridged' ? 'amber' : 'green'
+      const heading = item.status === 'paused'
+        ? '🔴 插件守护状态：已暂停（保留配置，未卸载）'
+        : item.status === 'bridged'
+        ? '🟡 插件守护状态：跨版放行中'
+        : '🟢 插件守护状态：原生兼容'
+
+      const onPause = async () => {
+        setBusy(true); setMsg('')
+        try {
+          await apiCall('POST', '/pause', { id: item.id })
+          await refreshState()
+          setMsg('已暂停，重启 DSH 后生效。')
+        } catch (e) { setMsg(e.message) } finally { setBusy(false) }
+      }
+
+      const onResume = async () => {
+        setBusy(true); setMsg('')
+        try {
+          await apiCall('POST', '/resume', { id: item.id })
+          await refreshState()
+          setMsg('已重新体检并恢复，重启 DSH 后生效。')
+        } catch (e) { setMsg(e.message) } finally { setBusy(false) }
+      }
+
+      const onCopyBrief = async () => {
+        try {
+          const r = await apiCall('GET', `/brief?id=${encodeURIComponent(item.id)}`)
+          await copyToClipboard(r.brief)
+          setMsg('已复制给 AI 的修复诊断简报到剪贴板。')
+        } catch (e) { setMsg(e.message) }
+      }
+
+      return h('div', { className: `dpg-card ${cardCls}`, style: { marginTop: '14px' } },
+        h('div', { className: 'dpg-row', style: { marginBottom: '6px' } },
+          h('strong', null, heading),
+          h('span', { style: { fontSize: '11px', opacity: 0.75 } }, `声明：${item.declared}`)
+        ),
+        h('div', { style: { fontSize: '12.5px', marginBottom: '10px', opacity: 0.9 } }, item.reason),
+        h('div', { className: 'dpg-actions' },
+          scFailed
+            ? h('span', { style: { fontSize: '12px', color: '#dc2626' } }, '插件守护自检未通过，已锁定修改。')
+            : item.status === 'paused'
+            ? [
+                h('button', { key: 'res', className: 'dpg-btn primary sm', disabled: busy, onClick: onResume }, '↻ 重新体检并恢复'),
+                h('button', { key: 'ai', className: 'dpg-btn sm', onClick: onCopyBrief }, '📋 复制给 AI 的修复诊断'),
+              ]
+            : item.status === 'bridged'
+            ? [
+                h('button', { key: 'pau', className: 'dpg-btn danger sm', disabled: busy, onClick: onPause }, '⏸ 用着有小 bug，先暂停'),
+                h('button', { key: 'ai', className: 'dpg-btn sm', onClick: onCopyBrief }, '📋 复制诊断信息'),
+              ]
+            : h('span', { style: { fontSize: '12px', opacity: 0.8 } }, '版本完全匹配，无需干预。')
+        ),
+        msg ? h('div', { style: { marginTop: '8px', fontSize: '12px', fontWeight: 600 } }, msg) : null
+      )
+    }
+
+    // ===== 4. 「插件」页顶部「🛡 兼容状态」总览标签页（plugins.tab） =====
+    function GuardOverviewTab({ openPackage }) {
+      const state = useGuardState()
+      const [filter, setFilter] = useState('all')
+      const [busy, setBusy] = useState(false)
+      const [notice, setNotice] = useState('')
+      const [panel, setPanel] = useState(null) // null | 'github' | 'pluginsMd' | 'exact' | 'brief'
+      const [briefText, setBriefText] = useState('')
+      const [ghToken, setGhToken] = useState('')
+      const [ghRepo, setGhRepo] = useState('dsh-my-plugins')
+      const [exactSpec, setExactSpec] = useState('')
+      const [pulledInfo, setPulledInfo] = useState(null)
+
+      const runRecheck = useCallback(async () => {
+        setBusy(true); setNotice('')
+        try {
+          cachedState = await apiCall('POST', '/recheck')
+          notifyListeners()
+          setNotice('体检完成，已按当前 DSH 版本刷新状态。')
+        } catch (e) { setNotice(`体检失败：${e.message}`) } finally { setBusy(false) }
+      }, [])
+
+      if (!state) {
+        return h('div', { className: 'dpg-wrap' }, '正在读取插件守护状态…')
+      }
+
+      const plugins = state.plugins || []
+      const scOk = state.selfCheck?.ok !== false
+      const gh = state.github || { connected: false }
+      const counts = {
+        all: plugins.length,
+        paused: plugins.filter(p => p.status === 'paused').length,
+        bridged: plugins.filter(p => p.status === 'bridged').length,
+        native: plugins.filter(p => p.status === 'native').length,
+      }
+      const rank = s => (s === 'paused' ? 0 : s === 'bridged' ? 1 : 2)
+      const rows = plugins
+        .filter(p => filter === 'all' || p.status === filter)
+        .slice()
+        .sort((a, b) => rank(a.status) - rank(b.status))
+
+      const handlePause = async id => {
+        setBusy(true); setNotice('')
+        try {
+          await apiCall('POST', '/pause', { id })
+          await refreshState()
+          setNotice(`已暂停 ${id}，点击「立即重启」生效。`)
+        } catch (e) { setNotice(e.message) } finally { setBusy(false) }
+      }
+
+      const handleResume = async id => {
+        setBusy(true); setNotice('')
+        try {
+          await apiCall('POST', '/resume', { id })
+          await refreshState()
+          setNotice(`已重新体检并恢复 ${id}，点击「立即重启」生效。`)
+        } catch (e) { setNotice(e.message) } finally { setBusy(false) }
+      }
+
+      const handleOpenBrief = async id => {
+        try {
+          const r = await apiCall('GET', `/brief?id=${encodeURIComponent(id)}`)
+          setBriefText(r.brief)
+          setPanel('brief')
+        } catch (e) { setNotice(e.message) }
+      }
+
+      const handleRestart = async () => {
+        setBusy(true)
+        try {
+          const r = await apiCall('POST', '/restart')
+          if (!r.scheduled && r.message) setNotice(r.message)
+          else setNotice('正在重启 DeepSeek Harness…')
+        } catch (e) { setNotice(e.message) } finally { setBusy(false) }
+      }
+
+      const handleGhConnect = async () => {
+        setBusy(true); setNotice('')
+        try {
+          const r = await apiCall('POST', '/github/connect', { token: ghToken, repoName: ghRepo })
+          setGhToken('')
+          setPanel(null)
+          await refreshState()
+          setNotice(`已连接 GitHub (${r.github.repo})${r.repoCreated ? '，并自动创建了私有仓库' : ''}！`)
+        } catch (e) { setNotice(e.message) } finally { setBusy(false) }
+      }
+
+      const handleGhPush = async () => {
+        setBusy(true); setNotice('')
+        try {
+          const r = await apiCall('POST', '/github/push')
+          await refreshState()
+          setNotice(`已将 plugins.md 推送到私有仓库 ${r.repo}！`)
+        } catch (e) { setNotice(e.message) } finally { setBusy(false) }
+      }
+
+      const handleGhPull = async () => {
+        setBusy(true); setNotice('')
+        try {
+          const r = await apiCall('POST', '/github/pull')
+          setPulledInfo(r)
+          setPanel('pluginsMd')
+          setNotice(`已从私有仓库 ${r.repo} 拉取清单（共 ${r.totalCount} 个插件，本机缺失 ${r.missing.length} 个）。`)
+        } catch (e) { setNotice(e.message) } finally { setBusy(false) }
+      }
+
+      const handleExactInstall = async () => {
+        setBusy(true); setNotice('')
+        try {
+          const r = await apiCall('POST', '/install-exact', { spec: exactSpec })
+          setExactSpec('')
+          setPanel(null)
+          setNotice(r.note)
+        } catch (e) { setNotice(e.message) } finally { setBusy(false) }
+      }
+
+      return h('div', { className: 'dpg-wrap' },
+        // 1. 自检状态卡
+        h('div', { className: `dpg-card ${scOk ? 'green' : 'red'}` },
+          h('div', { className: 'dpg-row' },
+            h('div', null,
+              h('strong', null, scOk
+                ? `✅ 插件守护自检正常（DSH ${state.lastDshVersion || '未知'} · 无版本限制）`
+                : '🚨 插件守护自检失败（已主动停用全部自动修改）'
+              ),
+              h('div', { style: { fontSize: '12px', opacity: 0.85, marginTop: '3px' } },
+                scOk
+                  ? `上次体检：${state.lastRunAt ? new Date(state.lastRunAt).toLocaleString() : '刚刚'} · 坏预设：${(state.presets || []).length} 个`
+                  : (state.selfCheck?.failed || []).map(f => f.message).join('；')
+              )
+            ),
+            h('div', { className: 'dpg-actions' },
+              !scOk
+                ? h('button', { className: 'dpg-btn danger sm', onClick: () => handleOpenBrief('__self__') }, '📋 复制给 AI 修复本插件')
+                : null,
+              state.pendingRestart
+                ? h('button', { className: 'dpg-btn primary sm', disabled: busy, onClick: handleRestart }, '⚡ 立即重启生效')
+                : null,
+              h('button', { className: 'dpg-btn sm', disabled: busy, onClick: runRecheck }, '↻ 重新体检')
+            )
+          )
+        ),
+
+        // 2. 方案 A：GitHub 私有仓库一键同步 plugins.md
+        h('div', { className: 'dpg-card' },
+          h('div', { className: 'dpg-row' },
+            h('div', null,
+              h('strong', null, '🐙 GitHub 私有清单同步（方案 A）'),
+              h('div', { style: { fontSize: '12px', opacity: 0.8, marginTop: '2px' } },
+                gh.connected
+                  ? `已授权账号 ${gh.login} · 私有仓库 ${gh.repo}${gh.lastPushedAt ? ` · 上次推送：${new Date(gh.lastPushedAt).toLocaleString()}` : ''}`
+                  : '工具代码保持公开，将你的个人 plugins.md 单独推送到你账号下的私有仓库（仅自己可见）。'
+              )
+            ),
+            h('div', { className: 'dpg-actions' },
+              !gh.connected
+                ? h('button', { className: 'dpg-btn primary sm', onClick: () => setPanel(panel === 'github' ? null : 'github') }, '授权登录 GitHub')
+                : [
+                    h('button', { key: 'push', className: 'dpg-btn primary sm', disabled: busy, onClick: handleGhPush },
+                      '⬆ 推送 plugins.md',
+                      gh.hasUnsyncedChanges ? h('span', { className: 'dpg-dot', title: '有未推送的插件变更' }) : null
+                    ),
+                    h('button', { key: 'pull', className: 'dpg-btn sm', disabled: busy, onClick: handleGhPull }, '⬇ 拉取云端清单'),
+                    h('button', {
+                      key: 'out',
+                      className: 'dpg-btn sm',
+                      onClick: async () => { await apiCall('POST', '/github/disconnect'); await refreshState(); setNotice('已退出 GitHub 授权') },
+                    }, '退出授权'),
+                  ]
+            )
+          )
+        ),
+
+        // 提示条
+        notice ? h('div', { className: 'dpg-card amber', style: { padding: '9px 13px' } }, notice) : null,
+
+        // 折叠操作面板：GitHub 授权 / plugins.md / 跳过24h安装 / AI 简报
+        panel === 'github' ? h('div', { className: 'dpg-card' },
+          h('strong', null, '授权登录你的 GitHub 账号'),
+          h('div', { style: { fontSize: '12px', opacity: 0.85, margin: '6px 0 10px' } },
+            '请粘贴一个 GitHub Personal Access Token（Classic 勾 repo，或 Fine-grained 授权目标私有仓库 Contents 读写）。Token 仅保存在本机 ~/.dsh/plugin-guard/，绝不上传。'
+          ),
+          h('div', { style: { display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '8px', marginBottom: '10px' } },
+            h('input', {
+              className: 'dpg-input',
+              type: 'password',
+              placeholder: '粘贴 GitHub Token (ghp_... 或 github_pat_...)',
+              value: ghToken,
+              onChange: e => setGhToken(e.target.value),
+            }),
+            h('input', {
+              className: 'dpg-input',
+              placeholder: '私有仓库名（默认 dsh-my-plugins）',
+              value: ghRepo,
+              onChange: e => setGhRepo(e.target.value),
+            })
+          ),
+          h('div', { className: 'dpg-actions' },
+            h('button', { className: 'dpg-btn primary sm', disabled: busy || !ghToken.trim(), onClick: handleGhConnect }, '确认授权并检查/创建私有库'),
+            h('button', { className: 'dpg-btn sm', onClick: () => setPanel(null) }, '取消')
+          )
+        ) : null,
+
+        panel === 'exact' ? h('div', { className: 'dpg-card' },
+          h('strong', null, '⚡ 跳过 24 小时观察期安装指定新版'),
+          h('div', { style: { fontSize: '12px', opacity: 0.85, margin: '6px 0 10px' } },
+            '解决刚发布不满 24 小时的适配新版被 pnpm 自动降级成旧版的问题。输入带精确版本号的包名（例如 dsh-opencode-go@0.7.12）：'
+          ),
+          h('div', { style: { display: 'flex', gap: '8px' } },
+            h('input', {
+              className: 'dpg-input',
+              placeholder: '例如 dsh-opencode-go@0.7.12',
+              value: exactSpec,
+              onChange: e => setExactSpec(e.target.value),
+            }),
+            h('button', { className: 'dpg-btn primary sm', disabled: busy || !exactSpec.trim(), onClick: handleExactInstall }, '放行并安装'),
+            h('button', { className: 'dpg-btn sm', onClick: () => setPanel(null) }, '取消')
+          )
+        ) : null,
+
+        panel === 'pluginsMd' ? h('div', { className: 'dpg-card' },
+          h('div', { className: 'dpg-row', style: { marginBottom: '8px' } },
+            h('strong', null, pulledInfo ? `云端清单 (${pulledInfo.repo})` : '本机 plugins.md 清单'),
+            h('div', { className: 'dpg-actions' },
+              h('button', {
+                className: 'dpg-btn sm',
+                onClick: async () => { await copyToClipboard(pulledInfo ? pulledInfo.content : state.pluginsMd); setNotice('已复制 plugins.md 内容') },
+              }, '📋 复制清单'),
+              h('button', { className: 'dpg-btn sm', onClick: () => { setPulledInfo(null); setPanel(null) } }, '收起')
+            )
+          ),
+          pulledInfo && pulledInfo.missing?.length > 0
+            ? h('div', { style: { marginBottom: '8px', fontSize: '12px' } },
+                `本机尚未安装的插件（${pulledInfo.missing.length} 个）：${pulledInfo.missing.map(m => m.spec).join('、')}`
+              )
+            : null,
+          h('div', { className: 'dpg-pre' }, pulledInfo ? pulledInfo.content : (state.pluginsMd || '(暂无内容)'))
+        ) : null,
+
+        panel === 'brief' ? h('div', { className: 'dpg-card' },
+          h('div', { className: 'dpg-row', style: { marginBottom: '8px' } },
+            h('strong', null, '📋 给 AI 的修复诊断简报'),
+            h('div', { className: 'dpg-actions' },
+              h('button', {
+                className: 'dpg-btn primary sm',
+                onClick: async () => { await copyToClipboard(briefText); setNotice('已复制诊断简报到剪贴板') },
+              }, '一键复制'),
+              h('button', { className: 'dpg-btn sm', onClick: () => setPanel(null) }, '关闭')
+            )
+          ),
+          h('div', { className: 'dpg-pre' }, briefText)
+        ) : null,
+
+        // 3. 三色筛选与快捷按钮
+        h('div', { className: 'dpg-row', style: { marginBottom: '12px' } },
+          h('div', { className: 'dpg-actions' },
+            h('button', { className: `dpg-kpi ${filter === 'all' ? 'active' : ''}`, onClick: () => setFilter('all') }, `全部 (${counts.all})`),
+            h('button', { className: `dpg-kpi ${filter === 'paused' ? 'active' : ''}`, onClick: () => setFilter('paused') }, `🔴 已暂停 (${counts.paused})`),
+            h('button', { className: `dpg-kpi ${filter === 'bridged' ? 'active' : ''}`, onClick: () => setFilter('bridged') }, `🟡 跨版放行 (${counts.bridged})`),
+            h('button', { className: `dpg-kpi ${filter === 'native' ? 'active' : ''}`, onClick: () => setFilter('native') }, `🟢 原生兼容 (${counts.native})`)
+          ),
+          h('div', { className: 'dpg-actions' },
+            h('button', { className: 'dpg-btn sm', onClick: () => { setPulledInfo(null); setPanel(panel === 'pluginsMd' ? null : 'pluginsMd') } }, '📄 查看 plugins.md'),
+            h('button', { className: 'dpg-btn sm', onClick: () => setPanel(panel === 'exact' ? null : 'exact') }, '⚡ 跳过 24h 安装新版')
+          )
+        ),
+
+        // 4. 插件三色总览表
+        h('table', { className: 'dpg-table' },
+          h('thead', null,
+            h('tr', null,
+              h('th', { style: { width: '115px' } }, '状态标记'),
+              h('th', { style: { width: '240px' } }, '插件名称 / 版本'),
+              h('th', null, '体检结果与说明'),
+              h('th', { style: { width: '190px', textAlign: 'right' } }, '操作')
+            )
+          ),
+          h('tbody', null,
+            rows.map(p =>
+              h('tr', { key: p.id },
+                h('td', null,
+                  p.status === 'paused'
+                    ? h('span', { className: 'dpg-badge red' }, '🔴 已暂停')
+                    : p.status === 'bridged'
+                    ? h('span', { className: 'dpg-badge amber' }, '🟡 跨版放行')
+                    : h('span', { className: 'dpg-badge green' }, '🟢 原生兼容')
+                ),
+                h('td', null,
+                  h('div', {
+                    style: { fontWeight: 600, cursor: openPackage ? 'pointer' : 'default' },
+                    onClick: () => { if (typeof openPackage === 'function') openPackage(p.id) },
+                  }, p.id),
+                  h('div', { style: { fontSize: '11.5px', opacity: 0.7 } }, `v${p.version} · ${p.declared}`)
+                ),
+                h('td', null,
+                  h('div', null, p.reason),
+                  p.runtimeErrorCount > 0
+                    ? h('div', { style: { fontSize: '11.5px', color: '#dc2626', marginTop: '3px' } }, `黑匣子记录 ${p.runtimeErrorCount} 次运行报错：${p.lastRuntimeError}`)
+                    : null
+                ),
+                h('td', { style: { textAlign: 'right' } },
+                  h('div', { className: 'dpg-actions', style: { justifyContent: 'flex-end' } },
+                    !scOk
+                      ? h('span', { style: { fontSize: '11.5px', opacity: 0.6 } }, '自检锁定')
+                      : p.status === 'paused'
+                      ? [
+                          h('button', { key: 'r', className: 'dpg-btn sm', disabled: busy, onClick: () => handleResume(p.id) }, '恢复'),
+                          h('button', { key: 'a', className: 'dpg-btn sm', onClick: () => handleOpenBrief(p.id) }, 'AI 诊断'),
+                        ]
+                      : p.status === 'bridged'
+                      ? [
+                          h('button', { key: 'p', className: 'dpg-btn amber sm', disabled: busy, onClick: () => handlePause(p.id) }, '暂停'),
+                          h('button', { key: 'a', className: 'dpg-btn sm', onClick: () => handleOpenBrief(p.id) }, '诊断'),
+                        ]
+                      : h('span', { style: { fontSize: '11.5px', opacity: 0.55 } }, '正常')
+                  )
+                )
+              )
+            )
+          )
+        )
+      )
+    }
+
+    // ===== 客户端运行期黑匣子错误监听 =====
+    function installClientBlackbox() {
+      if (typeof window === 'undefined' || window.__dshPluginGuardBlackbox__) return
+      window.__dshPluginGuardBlackbox__ = true
+      const reportFromStack = (stackOrMsg) => {
+        const str = String(stackOrMsg || '')
+        const m = str.match(/node_modules[/\\](@[^/\\]+[/\\][^/\\]+|[^/\\]+)/)
+        if (!m) return
+        const pkg = m[1].replace('\\', '/')
+        if (pkg === 'dsh-plugin-guard' || pkg.startsWith('@deepseek-ai/')) return
+        void apiCall('POST', '/report-error', { id: pkg, message: str.slice(0, 240) })
+          .then(() => refreshState())
+          .catch(() => {})
+      }
+      window.addEventListener('error', ev => {
+        reportFromStack(ev?.error?.stack || ev?.filename || ev?.message)
+      })
+      window.addEventListener('unhandledrejection', ev => {
+        const r = ev?.reason
+        reportFromStack(r?.stack || r?.message || r)
+      })
+    }
+
+    return {
+      inject: [],
+      apply(ctx) {
+        ensureStyles()
+        installClientBlackbox()
+        void refreshState()
+
+        const mountSlots = slots => {
+          if (!slots || typeof slots.inject !== 'function' || typeof slots.register !== 'function') return
+          try {
+            slots.inject('plugins.tab', () => slots.register({
+              name: 'plugins.tab',
+              id: TAB_ID,
+              order: 90,
+              label: '🛡 兼容状态',
+            }, GuardOverviewTab))
+          } catch { /* ignore if slot unavailable */ }
+
+          try {
+            slots.inject('plugins.detail.badge', () => slots.register({
+              name: 'plugins.detail.badge',
+              id: `${TAB_ID}.badge`,
+            }, DetailBadge))
+          } catch { /* ignore */ }
+
+          try {
+            slots.inject('plugins.detail.section', () => slots.register({
+              name: 'plugins.detail.section',
+              id: `${TAB_ID}.section`,
+            }, DetailSection))
+          } catch { /* ignore */ }
+
+          try {
+            slots.inject('shell.overlay', () => slots.register({
+              name: 'shell.overlay',
+              id: `${TAB_ID}.banner`,
+            }, TopGuardBanner))
+          } catch { /* ignore */ }
+        }
+
+        const safeGet = (c, k) => {
+          if (!c) return undefined
+          try { if (typeof c.get === 'function') return c.get(k) } catch { /* ignore */ }
+          try { return c[k] } catch { return undefined }
+        }
+        const existingSlots = safeGet(ctx, 'slots')
+        if (existingSlots) {
+          mountSlots(existingSlots)
+        } else if (typeof ctx?.inject === 'function') {
+          ctx.inject(['slots'], scope => {
+            mountSlots(safeGet(scope, 'slots'))
+          })
+        }
+      },
+    }
+  },
+})

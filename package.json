@@ -1,0 +1,52 @@
+{
+  "name": "dsh-plugin-guard",
+  "version": "0.1.0",
+  "description": "DeepSeek Harness 插件守护：无版本限制自检、跨版自动体检放行、三色状态标记、故障自动暂停、跳过24h观察期安装、以及私有 GitHub 仓库一键同步 plugins.md。",
+  "license": "MIT",
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "src",
+    "README.md"
+  ],
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": []
+    }
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "compatibility",
+    "plugin-guard",
+    "health",
+    "exemption"
+  ],
+  "author": "Autner",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Autner/dsh-plugin-guard.git"
+  },
+  "homepage": "https://github.com/Autner/dsh-plugin-guard#readme",
+  "scripts": {
+    "test": "node --test test/core.test.mjs"
+  }
+}
