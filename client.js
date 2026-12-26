@@ -8,7 +8,7 @@
  *   4. shell.overlay           -> 顶部提醒横幅（自检失败红条 / 升级续签后「立即重启」提示 / 黑匣子运行报错预警）
  */
 window.__ModuleLoader__.load({
-  id: 'dsh-plugin-guard',
+  id: '@autner/dsh-plugin-guard',
   factory(require) {
     const React = require('react')
     const h = React.createElement
@@ -192,7 +192,9 @@ window.__ModuleLoader__.load({
     }
 
     async function apiCall(method, endpoint, body) {
-      const opts = { method, headers: { 'content-type': 'application/json' } }
+      const headers = { 'x-dsh-plugin-guard': '1' }
+      if (body !== undefined) headers['content-type'] = 'application/json'
+      const opts = { method, headers, credentials: 'same-origin' }
       if (body !== undefined) opts.body = JSON.stringify(body)
       const res = await fetch(`${API}${endpoint}`, opts)
       const data = await res.json()
@@ -1218,7 +1220,7 @@ window.__ModuleLoader__.load({
         const m = str.match(/node_modules[/\\](@[^/\\]+[/\\][^/\\]+|[^/\\]+)/)
         if (!m) return
         const pkg = m[1].replace('\\', '/')
-        if (pkg === 'dsh-plugin-guard' || pkg.startsWith('@deepseek-ai/')) return
+        if (pkg === '@autner/dsh-plugin-guard' || pkg === 'dsh-plugin-guard' || pkg.startsWith('@deepseek-ai/')) return
         void apiCall('POST', '/report-error', { id: pkg, message: str.slice(0, 240) })
           .then(() => refreshState())
           .catch(() => {})

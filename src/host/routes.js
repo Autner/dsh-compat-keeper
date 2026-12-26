@@ -42,11 +42,98 @@ import {
 import { scheduleDesktopRestart } from './restart.js'
 
 export const ROUTE_PREFIX = '/api/plugin-guard'
+export const GUARD_REQUEST_HEADER = 'x-dsh-plugin-guard'
 const HEADERS = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }
 
 const json = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: HEADERS })
 const ok = value => json({ ok: true, value })
 const fail = (code, message, status = 200) => json({ ok: false, error: { code, message } }, status)
+
+function getHeader(headers, name) {
+  if (!headers) return ''
+  if (typeof headers.get === 'function') return String(headers.get(name) || '').trim()
+  const lower = name.toLowerCase()
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() === lower) return String(v || '').trim()
+  }
+  return ''
+}
+
+function isLoopbackHost(host) {
+  const h = String(host || '').toLowerCase().trim()
+  if (!h) return false
+  if (h.startsWith('[')) {
+    const end = h.indexOf(']')
+    const ip = end > 0 ? h.slice(1, end) : h
+    return ip === '::1' || ip === '0:0:0:0:0:0:0:1'
+  }
+  const hostname = h.split(':')[0]
+  return hostname === 'localhost' || hostname === '127.0.0.1' || hostname.endsWith('.localhost')
+}
+
+/**
+ * 同源 / DSH 前端访问控制，防止浏览器中打开的第三方网页跨站调用本插件宿主 API。
+ */
+export function verifyRequestAccess(request, { requireLoopback = false } = {}) {
+  const headers = request?.headers
+  let reqHost = getHeader(headers, 'host')
+  if (!reqHost && request?.url) {
+    try {
+      reqHost = new URL(request.url, 'http://localhost').host
+    } catch { /* ignore */ }
+  }
+  const normReqHost = reqHost.toLowerCase()
+
+  const marker = getHeader(headers, GUARD_REQUEST_HEADER)
+  if (marker !== '1') {
+    return { ok: false, reason: '缺少有效的同源请求头 (x-dsh-plugin-guard)' }
+  }
+
+  const secFetchSite = getHeader(headers, 'sec-fetch-site').toLowerCase()
+  if (secFetchSite && secFetchSite !== 'same-origin' && secFetchSite !== 'none') {
+    return { ok: false, reason: `拒绝跨站请求 (sec-fetch-site: ${secFetchSite})` }
+  }
+
+  const origin = getHeader(headers, 'origin')
+  if (origin && origin.toLowerCase() !== 'null') {
+    try {
+      const originUrl = new URL(origin)
+      if (originUrl.protocol === 'http:' || originUrl.protocol === 'https:') {
+        if (!normReqHost || originUrl.host.toLowerCase() !== normReqHost) {
+          return { ok: false, reason: `拒绝非同源 Origin (${origin})` }
+        }
+      }
+    } catch {
+      return { ok: false, reason: `无效的 Origin 头 (${origin})` }
+    }
+  }
+
+  const referer = getHeader(headers, 'referer')
+  if (referer) {
+    try {
+      const refUrl = new URL(referer)
+      if (refUrl.protocol === 'http:' || refUrl.protocol === 'https:') {
+        if (!normReqHost || refUrl.host.toLowerCase() !== normReqHost) {
+          return { ok: false, reason: `拒绝非同源 Referer (${refUrl.host})` }
+        }
+      }
+    } catch {
+      return { ok: false, reason: '无效的 Referer 头' }
+    }
+  }
+
+  if (requireLoopback) {
+    const forwarded = getHeader(headers, 'x-forwarded-for') || getHeader(headers, 'forwarded')
+    if (forwarded) {
+      return { ok: false, reason: '重启接口仅允许本机直连调用，拒绝代理转发请求' }
+    }
+    if (normReqHost && !isLoopbackHost(normReqHost)) {
+      return { ok: false, reason: `重启接口仅允许 loopback 主机调用 (${reqHost})` }
+    }
+  }
+
+  return { ok: true }
+}
 
 async function readBody(request) {
   try {
@@ -334,6 +421,7 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
       path: `${ROUTE_PREFIX}/restart`,
       methods: ['POST'],
       requestBody: 'buffered',
+      requireLoopback: true,
       fetch: async () => {
         const res = scheduleDesktopRestart()
         return ok(res)
@@ -576,8 +664,19 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
 
   const disposers = []
   for (const r of routes) {
+    const { requireLoopback = false, fetch: rawFetch, ...routeMeta } = r
+    const guardedRoute = {
+      ...routeMeta,
+      fetch: async request => {
+        const access = verifyRequestAccess(request, { requireLoopback })
+        if (!access.ok) {
+          return fail('forbidden', access.reason, 403)
+        }
+        return rawFetch(request)
+      },
+    }
     try {
-      const dispose = connection.fetch.register(r)
+      const dispose = connection.fetch.register(guardedRoute)
       if (typeof dispose === 'function') disposers.push(dispose)
     } catch (err) {
       logger?.warn?.(`[dsh-plugin-guard] 注册路由 ${r.path} 失败:`, err)

@@ -1,8 +1,13 @@
 {
-  "name": "dsh-plugin-guard",
+  "name": "@autner/dsh-plugin-guard",
   "version": "0.2.0",
   "description": "DeepSeek Harness 插件守护：无版本限制自检、跨版自动体检放行、三色状态标记、故障自动暂停、跳过24h观察期安装、以及私有 GitHub 仓库一键同步 plugins.md。",
+  "icon": "assets/logo.svg",
   "license": "MIT",
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
   "type": "module",
   "main": "./index.js",
   "exports": {

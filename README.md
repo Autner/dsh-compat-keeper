@@ -41,16 +41,16 @@
 
 ## 安装方式
 
-在 DeepSeek Harness 中打开 **插件 → 添加插件**，输入：
+在 DeepSeek Harness 中打开 **插件 → 添加插件**，输入 npm 包名（推荐，自动走镜像秒装）：
+
+```text
+@autner/dsh-plugin-guard
+```
+
+或从 GitHub 仓库安装：
 
 ```text
 github:Autner/dsh-plugin-guard
-```
-
-或完整仓库地址：
-
-```text
-https://github.com/Autner/dsh-plugin-guard
 ```
 
 安装完成后重启 DeepSeek Harness，前往 **插件 → 兼容状态** 即可使用。
@@ -58,6 +58,7 @@ https://github.com/Autner/dsh-plugin-guard
 ## 隐私与安全说明
 
 - 所有状态文件、备份与 GitHub 授权凭证仅保存在本机 `~/.dsh/plugin-guard/` 目录（凭证文件权限 `0600`），绝不上传到任何第三方服务器。
+- 宿主 `/api/plugin-guard/*` 路由强制执行同源校验（校验自定义头 `x-dsh-plugin-guard`、`Sec-Fetch-Site`、`Origin` 与 `Referer`），`/restart` 接口额外限制仅本机 loopback 直连，防止第三方网页跨站调用。
 - 每次修改 `compatibility.json`、`package.json` 或 `pnpm-workspace.yaml` 前都会自动备份 `.bak-plugin-guard` 并原子写入。
 - 内置的 OAuth `Client ID` 为公开设备流标识（无 `Client Secret`），仅用于在用户明确点击授权时向 GitHub 官方发起登录。
 

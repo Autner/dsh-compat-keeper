@@ -13,7 +13,8 @@ import {
   writeJsonAtomic,
 } from './storage.js'
 
-const SELF_PKG_NAME = 'dsh-plugin-guard'
+const SELF_PKG_NAMES = new Set(['@autner/dsh-plugin-guard', 'dsh-plugin-guard'])
+const isSelfPkg = name => SELF_PKG_NAMES.has(name)
 
 function safeGetService(ctx, name) {
   if (!ctx) return undefined
@@ -55,7 +56,7 @@ export function collectRuntimeFiberIssues(hostContext) {
   for (const entry of entries) {
     if (!entry || entry.disabled || entry.options?.group) continue
     const pkgName = pkgNameFromSpecifier(entry.options?.name)
-    if (!pkgName || pkgName.startsWith('@deepseek-ai/') || pkgName === SELF_PKG_NAME) continue
+    if (!pkgName || pkgName.startsWith('@deepseek-ai/') || isSelfPkg(pkgName)) continue
     const fiber = entry.fiber
     if (!fiber || typeof fiber.state !== 'number') continue
 
@@ -238,7 +239,7 @@ export function generatePluginsMarkdown(pkgManifest, quarantineMap = {}) {
   ]
 
   const allNames = [...new Set([...bundles, ...Object.keys(quarantineMap)])]
-    .filter(n => !n.startsWith('@deepseek-ai/') && n !== SELF_PKG_NAME)
+    .filter(n => !n.startsWith('@deepseek-ai/') && !isSelfPkg(n))
     .sort((a, b) => a.localeCompare(b))
 
   const npmList = []
@@ -279,7 +280,7 @@ export function parsePluginsMarkdown(mdText) {
     const parts = sep ? body.split(sep).map(s => s.trim().replace(/^`|`$/g, '')).filter(Boolean) : [body.replace(/^`|`$/g, '')]
     const name = parts[0]
     const spec = parts[1] || name
-    if (name && name !== SELF_PKG_NAME) {
+    if (name && !isSelfPkg(name)) {
       items.push({ name, spec })
     }
   }
@@ -467,7 +468,7 @@ export async function runFullAudit({
 
   // 要体检的目标：全部已启用第三方插件 + 隔离清单里仍在 dependencies 里的插件
   const targetNames = [...new Set([
-    ...[...enabledBundles].filter(b => !b.startsWith('@deepseek-ai/') && b !== SELF_PKG_NAME),
+    ...[...enabledBundles].filter(b => !b.startsWith('@deepseek-ai/') && !isSelfPkg(b)),
     ...Object.keys(quarantine).filter(q => Object.hasOwn(deps, q)),
   ])].sort((a, b) => a.localeCompare(b))
 

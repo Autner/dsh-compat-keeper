@@ -20,6 +20,7 @@ import {
 import { DEFAULT_GITHUB_OAUTH_CLIENT_ID } from '../src/core/github.js'
 import { checkCrossVersionUpdates, detectBundledPnpm, normalizeRestoreSpec } from '../src/core/installer.js'
 import { buildLinuxRestartScript, buildMacRestartScript, buildWindowsRestartBatch } from '../src/host/restart.js'
+import { installGuardRoutes, verifyRequestAccess } from '../src/host/routes.js'
 import { runSelfCheck } from '../src/core/selfcheck.js'
 import { evaluateUnmetRequirements, isExactSemver, satisfiesRange } from '../src/core/semver.js'
 import { readJsonSafe } from '../src/core/storage.js'
@@ -371,4 +372,111 @@ test('cross-version update checker detects blocked updates and syncCompatibility
 test('client.js has valid JavaScript syntax', () => {
   const code = fs.readFileSync(new URL('../client.js', import.meta.url), 'utf8')
   assert.doesNotThrow(() => new Function(code))
+})
+
+test('host HTTP routes enforce same-origin access checks and loopback guard on restart', async () => {
+  // 1. Valid same-origin request
+  const okRes = verifyRequestAccess(new Request('http://127.0.0.1:4321/api/plugin-guard/state', {
+    method: 'GET',
+    headers: {
+      host: '127.0.0.1:4321',
+      origin: 'http://127.0.0.1:4321',
+      'sec-fetch-site': 'same-origin',
+      'x-dsh-plugin-guard': '1',
+    },
+  }))
+  assert.equal(okRes.ok, true)
+
+  // 2. Missing custom header is rejected (blocks simple CSRF / cross-origin no-cors)
+  const missingHeader = verifyRequestAccess(new Request('http://127.0.0.1:4321/api/plugin-guard/pause', {
+    method: 'POST',
+    headers: { host: '127.0.0.1:4321', origin: 'http://127.0.0.1:4321' },
+  }))
+  assert.equal(missingHeader.ok, false)
+
+  // 3. Cross-site sec-fetch-site is rejected
+  const crossSite = verifyRequestAccess(new Request('http://127.0.0.1:4321/api/plugin-guard/state', {
+    method: 'GET',
+    headers: {
+      host: '127.0.0.1:4321',
+      'sec-fetch-site': 'cross-site',
+      'x-dsh-plugin-guard': '1',
+    },
+  }))
+  assert.equal(crossSite.ok, false)
+
+  // 4. Foreign Origin is rejected
+  const foreignOrigin = verifyRequestAccess(new Request('http://127.0.0.1:4321/api/plugin-guard/pause', {
+    method: 'POST',
+    headers: {
+      host: '127.0.0.1:4321',
+      origin: 'https://evil.example',
+      'x-dsh-plugin-guard': '1',
+    },
+  }))
+  assert.equal(foreignOrigin.ok, false)
+
+  // 5. Foreign Referer is rejected
+  const foreignReferer = verifyRequestAccess(new Request('http://127.0.0.1:4321/api/plugin-guard/state', {
+    method: 'GET',
+    headers: {
+      host: '127.0.0.1:4321',
+      referer: 'https://evil.example/page',
+      'x-dsh-plugin-guard': '1',
+    },
+  }))
+  assert.equal(foreignReferer.ok, false)
+
+  // 6. Restart rejects forwarded requests and non-loopback hosts
+  const forwardedRestart = verifyRequestAccess(new Request('http://127.0.0.1:4321/api/plugin-guard/restart', {
+    method: 'POST',
+    headers: {
+      host: '127.0.0.1:4321',
+      'x-forwarded-for': '203.0.113.10',
+      'x-dsh-plugin-guard': '1',
+    },
+  }), { requireLoopback: true })
+  assert.equal(forwardedRestart.ok, false)
+
+  const remoteRestart = verifyRequestAccess(new Request('https://dsh.example.com/api/plugin-guard/restart', {
+    method: 'POST',
+    headers: {
+      host: 'dsh.example.com',
+      origin: 'https://dsh.example.com',
+      'x-dsh-plugin-guard': '1',
+    },
+  }), { requireLoopback: true })
+  assert.equal(remoteRestart.ok, false)
+
+  // 7. Mounted route returns HTTP 403 when access check fails
+  const registered = new Map()
+  const fakeCtx = {
+    get(key) {
+      if (key === 'connection') {
+        return {
+          fetch: {
+            register(route) {
+              registered.set(route.path, route)
+              return () => registered.delete(route.path)
+            },
+          },
+        }
+      }
+      return undefined
+    },
+  }
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dpg-routes-'))
+  try {
+    const dispose = installGuardRoutes(fakeCtx, { profileDir: tmp, guardDir: tmp, logger: console })
+    const stateRoute = registered.get('/api/plugin-guard/state')
+    assert.ok(stateRoute)
+    const blocked = await stateRoute.fetch(new Request('http://127.0.0.1:4321/api/plugin-guard/state'))
+    assert.equal(blocked.status, 403)
+    const blockedBody = await blocked.json()
+    assert.equal(blockedBody.ok, false)
+    assert.equal(blockedBody.error.code, 'forbidden')
+    dispose()
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
 })
