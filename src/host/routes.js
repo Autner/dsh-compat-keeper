@@ -340,7 +340,7 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
           : DEFAULT_PRIVATE_REPO
         try {
           const res = await pollGithubDeviceFlow(body.clientId, body.deviceCode)
-          if (res.status !== 'authorized') return ok({ status: 'pending' })
+          if (res.status !== 'authorized') return ok({ status: 'pending', interval: res.interval || null })
           const user = await verifyGithubToken(res.token)
           const repo = await ensurePrivatePluginsRepo(res.token, user.login, repoName)
           const auth = {

@@ -15,8 +15,9 @@ import {
   pausePluginManual,
   runFullAudit,
 } from '../src/core/checker.js'
+import { DEFAULT_GITHUB_OAUTH_CLIENT_ID } from '../src/core/github.js'
 import { detectBundledPnpm, normalizeRestoreSpec } from '../src/core/installer.js'
-import { buildWindowsRestartBatch } from '../src/host/restart.js'
+import { buildLinuxRestartScript, buildMacRestartScript, buildWindowsRestartBatch } from '../src/host/restart.js'
 import { runSelfCheck } from '../src/core/selfcheck.js'
 import { evaluateUnmetRequirements, isExactSemver, satisfiesRange } from '../src/core/semver.js'
 import { readJsonSafe } from '../src/core/storage.js'
@@ -284,13 +285,23 @@ test('runtime fiber inspection detects pending-deps with rename hint and failed 
   }
 })
 
-test('windows restart batch targets DeepSeek Harness.exe cleanly', () => {
+test('cross-platform restart builders cover Windows, macOS, and Linux cleanly', () => {
   const exe = "C:\\Users\\Test\\AppData\\Local\\Programs\\DeepSeek Harness\\DeepSeek Harness.exe"
   const built = buildWindowsRestartBatch(exe, 'C:\\Temp\\dsh-restart.cmd')
   assert.equal(built.imageName, 'DeepSeek Harness.exe')
   assert.ok(built.batchContent.includes('taskkill /F /IM "DeepSeek Harness.exe"'))
   assert.ok(built.batchContent.includes(`start "" "${exe}"`))
   assert.equal(built.batchContent.includes('${'), false)
+
+  const macScript = buildMacRestartScript('/Applications/DeepSeek Harness.app')
+  assert.ok(macScript.includes('osascript'))
+  assert.ok(macScript.includes("open -a '/Applications/DeepSeek Harness.app'"))
+
+  const linuxScript = buildLinuxRestartScript('/opt/DeepSeek Harness/deepseek-harness')
+  assert.ok(linuxScript.includes('pkill'))
+  assert.ok(linuxScript.includes("nohup '/opt/DeepSeek Harness/deepseek-harness'"))
+
+  assert.equal(DEFAULT_GITHUB_OAUTH_CLIENT_ID, 'Ov23licJ9ibVWVnjBDBM')
 })
 
 test('client.js has valid JavaScript syntax', () => {

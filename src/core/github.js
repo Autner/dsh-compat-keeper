@@ -8,6 +8,8 @@ import { spawn } from 'node:child_process'
 
 const GH_API = 'https://api.github.com'
 export const DEFAULT_PRIVATE_REPO = 'dsh-my-plugins'
+// 公开的 GitHub OAuth App Client ID（DSH Plugin Guard，仅用于无密钥 Device Flow 浏览器授权，不含任何 Secret）
+export const DEFAULT_GITHUB_OAUTH_CLIENT_ID = 'Ov23licJ9ibVWVnjBDBM'
 const TARGET_FILE_PATH = 'plugins.md'
 
 function ghHeaders(token) {
@@ -110,18 +112,18 @@ export function loginGithubViaBrowserGcm({ forceInteractive = true, timeoutMs = 
 }
 
 /**
- * 备用浏览器授权：标准 GitHub OAuth Device Flow（适用于未安装 Git Credential Manager 的环境）
+ * 跨平台零依赖浏览器授权：标准 GitHub OAuth Device Flow（无需安装 Git/GCM，Windows/macOS/Linux 通用）
  */
-export async function startGithubDeviceFlow(clientId) {
-  const cid = String(clientId || '').trim()
-  if (!cid) throw new Error('请填写 GitHub OAuth App 的 Client ID')
+export async function startGithubDeviceFlow(clientId = DEFAULT_GITHUB_OAUTH_CLIENT_ID) {
+  const cid = String(clientId || DEFAULT_GITHUB_OAUTH_CLIENT_ID).trim()
+  if (!cid) throw new Error('缺少 GitHub OAuth Client ID')
   const r = await ghJson('https://github.com/login/device/code', {
     method: 'POST',
     headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'User-Agent': 'dsh-plugin-guard' },
     body: JSON.stringify({ client_id: cid, scope: 'repo' }),
   })
   if (!r.ok || !r.data?.device_code || !r.data?.user_code) {
-    throw new Error(`发起 GitHub 浏览器设备授权失败：${r.data?.error_description || r.data?.error || `HTTP ${r.status}`}`)
+    throw new Error(`发起 GitHub 浏览器授权失败：${r.data?.error_description || r.data?.error || `HTTP ${r.status}`}`)
   }
   const verificationUri = r.data.verification_uri || 'https://github.com/login/device'
   try { openGithubUrlInBrowser(verificationUri) } catch { /* frontend also opens link */ }
@@ -135,11 +137,12 @@ export async function startGithubDeviceFlow(clientId) {
 }
 
 export async function pollGithubDeviceFlow(clientId, deviceCode) {
+  const cid = String(clientId || DEFAULT_GITHUB_OAUTH_CLIENT_ID).trim()
   const r = await ghJson('https://github.com/login/oauth/access_token', {
     method: 'POST',
     headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'User-Agent': 'dsh-plugin-guard' },
     body: JSON.stringify({
-      client_id: String(clientId || '').trim(),
+      client_id: cid,
       device_code: String(deviceCode || '').trim(),
       grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
     }),
@@ -148,10 +151,13 @@ export async function pollGithubDeviceFlow(clientId, deviceCode) {
     return { status: 'authorized', token: r.data.access_token }
   }
   const errCode = r.data?.error || 'unknown_error'
-  if (errCode === 'authorization_pending' || errCode === 'slow_down') {
+  if (errCode === 'authorization_pending') {
     return { status: 'pending', error: errCode }
   }
-  throw new Error(`设备授权中断：${r.data?.error_description || errCode}`)
+  if (errCode === 'slow_down') {
+    return { status: 'pending', error: errCode, interval: Number(r.data?.interval) || 10 }
+  }
+  throw new Error(`浏览器授权已中断：${r.data?.error_description || errCode}`)
 }
 
 /**
