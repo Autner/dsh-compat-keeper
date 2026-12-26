@@ -445,6 +445,7 @@ window.__ModuleLoader__.load({
       const [ghToken, setGhToken] = useState('')
       const [ghRepo, setGhRepo] = useState('dsh-my-plugins')
       const [deviceFlow, setDeviceFlow] = useState(null)
+      const [deviceOpened, setDeviceOpened] = useState(false)
       const [exactSpec, setExactSpec] = useState('')
       const [pulledInfo, setPulledInfo] = useState(null)
       const [restoreJob, setRestoreJob] = useState(null)
@@ -579,13 +580,25 @@ window.__ModuleLoader__.load({
       }
 
       const handleStartDeviceFlow = async () => {
-        setBusy(true); setNotice('')
+        setBusy(true); setNotice(''); setDeviceOpened(false)
         try {
-          const flow = await apiCall('POST', '/github/device/start', {})
+          // 先只获取 8 位授权码并展示清楚两步说明，不立刻强行弹走窗口，等用户看明白再一键复制并打开浏览器
+          const flow = await apiCall('POST', '/github/device/start', { autoOpen: false })
           setDeviceFlow(flow)
           await copyToClipboard(flow.userCode)
-          setNotice(`已打开系统默认浏览器进入 GitHub 授权页，并自动复制了 8 位授权码：${flow.userCode}，粘贴确认后会自动完成绑定。`)
         } catch (e) { setNotice(e.message) } finally { setBusy(false) }
+      }
+
+      const handleCopyAndOpenDevice = async () => {
+        if (!deviceFlow) return
+        const copiedOk = await copyToClipboard(deviceFlow.userCode)
+        setDeviceOpened(true)
+        await handleOpenGithubUrl(deviceFlow.verificationUri)
+        setNotice(
+          copiedOk
+            ? `已复制授权码 ${deviceFlow.userCode} 并打开浏览器：在 GitHub 网页输入框直接按 Ctrl+V（Mac 按 ⌘+V）粘贴，点 Continue → Authorize 即可，这边会自动完成绑定。`
+            : `已打开 GitHub 授权页，请手动输入 8 位授权码：${deviceFlow.userCode}`
+        )
       }
 
       const handlePollDeviceFlow = async () => {
@@ -745,47 +758,78 @@ window.__ModuleLoader__.load({
           ),
           ghMode === 'browser'
             ? h('div', null,
-                h('div', { style: { fontSize: '12px', opacity: 0.85, marginBottom: '10px' } },
-                  '点击下方按钮直接调起系统默认浏览器进入 GitHub 官方授权页（无需安装 Git，Windows / macOS / Linux 通用）。插件会自动复制 8 位授权码并在后台自动监听完成绑定。'
-                ),
                 !deviceFlow
-                  ? h('div', { className: 'dpg-actions' },
-                      h('button', {
-                        className: 'dpg-btn primary',
-                        disabled: busy,
-                        onClick: handleStartDeviceFlow,
-                      }, busy ? '正在获取授权码…' : '🌐 跳转浏览器登录并授权 GitHub'),
-                      h('button', { className: 'dpg-btn sm', onClick: () => setPanel(null) }, '取消')
-                    )
-                  : h('div', { className: 'dpg-card amber', style: { marginBottom: 0 } },
-                      h('div', { className: 'dpg-row', style: { marginBottom: '8px' } },
-                        h('div', null,
-                          '请在浏览器粘贴此 8 位授权码：',
-                          h('strong', {
-                            style: {
-                              fontSize: '16px',
-                              letterSpacing: '2px',
-                              fontFamily: 'ui-monospace,Consolas,monospace',
-                              padding: '2px 8px',
-                              borderRadius: '6px',
-                              background: 'rgba(128,128,128,.16)',
-                              marginLeft: '4px',
-                            },
-                          }, deviceFlow.userCode)
-                        ),
-                        h('span', { style: { fontSize: '12px', opacity: 0.85 } }, '⏳ 正在自动等待你在浏览器确认…')
+                  ? h('div', null,
+                      h('div', { style: { fontSize: '12px', opacity: 0.85, marginBottom: '10px' } },
+                        '通过 GitHub 官方网页完成安全授权（无需安装 Git，Windows / macOS / Linux 通用）。点击后会先显示你的 8 位一次性授权码与操作指引。'
                       ),
                       h('div', { className: 'dpg-actions' },
                         h('button', {
-                          className: 'dpg-btn sm',
-                          onClick: async () => { await copyToClipboard(deviceFlow.userCode); setNotice(`已重新复制授权码：${deviceFlow.userCode}`) },
-                        }, '📋 复制授权码'),
+                          className: 'dpg-btn primary',
+                          disabled: busy,
+                          onClick: handleStartDeviceFlow,
+                        }, busy ? '正在向 GitHub 获取授权码…' : '🌐 获取授权码并登录 GitHub'),
+                        h('button', { className: 'dpg-btn sm', onClick: () => setPanel(null) }, '取消')
+                      )
+                    )
+                  : h('div', { className: 'dpg-card amber', style: { marginBottom: 0 } },
+                      h('div', { style: { fontSize: '12.5px', fontWeight: 700, marginBottom: '8px' } }, '只需两步即可完成 GitHub 授权：'),
+                      h('div', {
+                        style: {
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: '12px',
+                          flexWrap: 'wrap',
+                          padding: '10px 14px',
+                          borderRadius: '8px',
+                          background: 'rgba(128,128,128,.12)',
+                          marginBottom: '10px',
+                        },
+                      },
+                        h('div', null,
+                          h('div', { style: { fontSize: '11.5px', opacity: 0.78, marginBottom: '3px' } }, '第 1 步 · 本次 8 位一次性授权码（已自动复制）：'),
+                          h('div', {
+                            style: {
+                              fontSize: '22px',
+                              fontWeight: 800,
+                              letterSpacing: '3px',
+                              fontFamily: 'ui-monospace,Consolas,monospace',
+                            },
+                          }, deviceFlow.userCode)
+                        ),
                         h('button', {
-                          className: 'dpg-btn sm',
-                          onClick: () => handleOpenGithubUrl(deviceFlow.verificationUri),
-                        }, '再次打开授权页 ↗'),
-                        h('button', { className: 'dpg-btn primary sm', disabled: busy, onClick: handlePollDeviceFlow }, '我已确认，立即检查'),
-                        h('button', { className: 'dpg-btn sm', onClick: () => { setDeviceFlow(null); setPanel(null) } }, '取消')
+                          className: 'dpg-btn primary',
+                          style: { padding: '8px 14px', fontSize: '12.5px' },
+                          onClick: handleCopyAndOpenDevice,
+                        }, deviceOpened ? '📋 再次复制并打开 GitHub 页面 ↗' : '📋 复制授权码并打开 GitHub 授权页 ↗')
+                      ),
+                      h('div', { style: { fontSize: '12px', lineHeight: 1.65, opacity: 0.9, marginBottom: '10px' } },
+                        h('strong', null, '第 2 步 · 去浏览器粘贴确认：'),
+                        '在打开的 GitHub 页面输入框里直接按 ',
+                        h('strong', null, 'Ctrl + V'),
+                        '（Mac 按 ',
+                        h('strong', null, '⌘ + V'),
+                        '）粘贴上面这串码 → 点 ',
+                        h('strong', null, 'Continue'),
+                        ' → 点绿色 ',
+                        h('strong', null, 'Authorize DSH Plugin Guard'),
+                        ' 即可。授权后这里会自动刷新完成绑定，不需要再手动操作。'
+                      ),
+                      h('div', { className: 'dpg-row' },
+                        h('span', { style: { fontSize: '12px', opacity: 0.85 } },
+                          deviceOpened
+                            ? `✓ 已复制 ${deviceFlow.userCode} 并打开浏览器 · ⏳ 后台正自动等待确认…`
+                            : '⏳ 准备就绪 · 点击上方蓝色按钮前往浏览器授权'
+                        ),
+                        h('div', { className: 'dpg-actions' },
+                          h('button', {
+                            className: 'dpg-btn sm',
+                            onClick: async () => { await copyToClipboard(deviceFlow.userCode); setNotice(`已重新复制授权码：${deviceFlow.userCode}`) },
+                          }, '仅复制码'),
+                          h('button', { className: 'dpg-btn sm', disabled: busy, onClick: handlePollDeviceFlow }, '我已授权，立即检查'),
+                          h('button', { className: 'dpg-btn sm', onClick: () => { setDeviceFlow(null); setDeviceOpened(false); setPanel(null) } }, '取消')
+                        )
                       )
                     )
               )

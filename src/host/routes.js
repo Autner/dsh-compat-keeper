@@ -322,7 +322,7 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
       fetch: async request => {
         const body = await readBody(request)
         try {
-          const flow = await startGithubDeviceFlow(body.clientId)
+          const flow = await startGithubDeviceFlow(body.clientId, { autoOpen: body.autoOpen === true })
           return ok(flow)
         } catch (err) {
           return fail('github-device-start-failed', err instanceof Error ? err.message : String(err))

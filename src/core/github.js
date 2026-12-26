@@ -114,7 +114,7 @@ export function loginGithubViaBrowserGcm({ forceInteractive = true, timeoutMs = 
 /**
  * 跨平台零依赖浏览器授权：标准 GitHub OAuth Device Flow（无需安装 Git/GCM，Windows/macOS/Linux 通用）
  */
-export async function startGithubDeviceFlow(clientId = DEFAULT_GITHUB_OAUTH_CLIENT_ID) {
+export async function startGithubDeviceFlow(clientId = DEFAULT_GITHUB_OAUTH_CLIENT_ID, { autoOpen = false } = {}) {
   const cid = String(clientId || DEFAULT_GITHUB_OAUTH_CLIENT_ID).trim()
   if (!cid) throw new Error('缺少 GitHub OAuth Client ID')
   const r = await ghJson('https://github.com/login/device/code', {
@@ -126,7 +126,9 @@ export async function startGithubDeviceFlow(clientId = DEFAULT_GITHUB_OAUTH_CLIE
     throw new Error(`发起 GitHub 浏览器授权失败：${r.data?.error_description || r.data?.error || `HTTP ${r.status}`}`)
   }
   const verificationUri = r.data.verification_uri || 'https://github.com/login/device'
-  try { openGithubUrlInBrowser(verificationUri) } catch { /* frontend also opens link */ }
+  if (autoOpen) {
+    try { openGithubUrlInBrowser(verificationUri) } catch { /* frontend also opens link */ }
+  }
   return {
     deviceCode: r.data.device_code,
     userCode: r.data.user_code,
