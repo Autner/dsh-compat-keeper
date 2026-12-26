@@ -1,7 +1,7 @@
 /**
  * 安全的桌面端一键重启辅助：
- * 在 Windows 上写入临时 .ps1 重启脚本并通过 WMI Win32_Process.Create 独立派发（脱离 Electron 进程树/Job），
- * 等待 HTTP 响应返回后关闭旧 DeepSeek Harness 进程并重新拉起桌面端，结束后自动清理临时脚本。
+ * 在 Windows 上写入轻量 .cmd 重启脚本（支持空格与中文路径，不依赖 PowerShell 模块冷启动），
+ * 通过独立的 cmd.exe /c 延迟关闭旧 DeepSeek Harness 进程并重新拉起桌面端，结束后自动删除临时脚本。
  */
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
@@ -19,69 +19,84 @@ function findDesktopExecutable() {
   return null
 }
 
+function resolveCmdExe() {
+  const comspec = process.env.ComSpec || process.env.COMSPEC
+  if (comspec && fs.existsSync(comspec)) return comspec
+  const sysRoot = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows'
+  const full = path.join(sysRoot, 'System32', 'cmd.exe')
+  return fs.existsSync(full) ? full : 'cmd.exe'
+}
+
 function resolvePowerShellExe() {
   const sysRoot = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows'
   const full = path.join(sysRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
   return fs.existsSync(full) ? full : 'powershell.exe'
 }
 
-export function encodePowerShellCommand(script) {
-  return Buffer.from(String(script), 'utf16le').toString('base64')
-}
+export function buildWindowsRestartBatch(exePath, batchFilePath = null) {
+  const targetBatch = batchFilePath || path.join(os.tmpdir(), `dsh-plugin-guard-restart-${Date.now()}.cmd`)
+  const safeExe = String(exePath).replace(/"/g, '')
+  const imageName = path.basename(safeExe) || 'DeepSeek Harness.exe'
 
-export function buildWindowsRestartScripts(exePath, psExe = resolvePowerShellExe(), scriptFilePath = null) {
-  const escapedExe = String(exePath).replace(/'/g, "''")
-  const targetScript = scriptFilePath || path.join(os.tmpdir(), `dsh-plugin-guard-restart-${Date.now()}.ps1`)
-  const escapedScript = String(targetScript).replace(/'/g, "''")
-  const escapedPs = String(psExe).replace(/'/g, "''")
-
-  const innerScript = [
-    'Start-Sleep -Milliseconds 700',
-    "Get-Process -Name 'DeepSeek Harness' -ErrorAction SilentlyContinue | Stop-Process -Force",
-    'Start-Sleep -Milliseconds 900',
-    `$exe = '${escapedExe}'`,
-    '$cmd = "`"$exe`""',
-    'try {',
-    '  $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd }',
-    '  if ($r.ReturnValue -ne 0) { Start-Process -FilePath $exe }',
-    '} catch {',
-    '  Start-Process -FilePath $exe',
-    '}',
-    'Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue',
-  ].join('\r\n')
-
-  const outerScript = [
-    `$ps = '${escapedPs}'`,
-    `$sf = '${escapedScript}'`,
-    '$cmd = "`"$ps`" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$sf`""',
-    'try {',
-    '  $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd }',
-    '  if ($r.ReturnValue -ne 0) { Start-Process -WindowStyle Hidden -FilePath $ps -ArgumentList @("-NoProfile","-ExecutionPolicy","Bypass","-WindowStyle","Hidden","-File",$sf) }',
-    '} catch {',
-    '  Start-Process -WindowStyle Hidden -FilePath $ps -ArgumentList @("-NoProfile","-ExecutionPolicy","Bypass","-WindowStyle","Hidden","-File",$sf)',
-    '}',
+  // 延迟 1s 让 HTTP 响应返回，再强制结束全部旧实例，等待端口/文件锁释放后再重新拉起桌面端
+  const batchContent = [
+    '@echo off',
+    'chcp 65001 >nul',
+    'ping 127.0.0.1 -n 2 >nul',
+    `taskkill /F /IM "${imageName}" >nul 2>&1`,
+    'ping 127.0.0.1 -n 2 >nul',
+    `start "" "${safeExe}"`,
+    'del "%~f0" >nul 2>&1',
+    '',
   ].join('\r\n')
 
   return {
-    psExe,
-    scriptFilePath: targetScript,
-    innerScript,
-    outerScript,
-    outerEncoded: encodePowerShellCommand(outerScript),
+    batchFilePath: targetBatch,
+    batchContent,
+    imageName,
   }
 }
 
 export function scheduleDesktopRestart() {
   const exe = findDesktopExecutable()
   if (process.platform === 'win32' && exe) {
-    const { psExe, scriptFilePath, innerScript, outerEncoded } = buildWindowsRestartScripts(exe)
-    fs.writeFileSync(scriptFilePath, '\uFEFF' + innerScript, 'utf8')
-    const child = spawn(psExe, ['-NoProfile', '-WindowStyle', 'Hidden', '-EncodedCommand', outerEncoded], {
-      detached: true,
-      stdio: 'ignore',
-      windowsHide: true,
-    })
-    child.unref()
+    const { batchFilePath, batchContent } = buildWindowsRestartBatch(exe)
+    fs.writeFileSync(batchFilePath, batchContent, 'utf8')
+
+    // 优先通过 WMI Win32_Process.Create 脱离父进程树/Job 对象派发 cmd.exe /c（用 -EncodedCommand 彻底避免引号转义）
+    const cmdExe = resolveCmdExe()
+    const psExe = resolvePowerShellExe()
+    const escapedCmd = cmdExe.replace(/'/g, "''")
+    const escapedBat = batchFilePath.replace(/'/g, "''")
+    const wmiOneLiner = `$c = '"' + '${escapedCmd}' + '" /d /c "' + '${escapedBat}' + '"'; Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $c } | Out-Null`
+    const encoded = Buffer.from(wmiOneLiner, 'utf16le').toString('base64')
+
+    try {
+      const child = spawn(psExe, ['-NoProfile', '-WindowStyle', 'Hidden', '-EncodedCommand', encoded], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+      })
+      child.on('error', () => {
+        try {
+          const fb = spawn(cmdExe, ['/d', '/c', batchFilePath], {
+            detached: true,
+            stdio: 'ignore',
+            windowsHide: true,
+          })
+          fb.unref()
+        } catch { /* ignore */ }
+      })
+      child.unref()
+    } catch {
+      const fb = spawn(cmdExe, ['/d', '/c', batchFilePath], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+      })
+      fb.unref()
+    }
+
     return { scheduled: true, mode: 'windows-desktop', exe }
   }
   return {
