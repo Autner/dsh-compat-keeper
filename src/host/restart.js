@@ -77,7 +77,8 @@ function shSingleQuote(str) {
 export function buildWindowsRestartBatch(exePath, batchFilePath = null) {
   const targetBatch = batchFilePath || path.join(os.tmpdir(), `dsh-plugin-guard-restart-${Date.now()}.cmd`)
   const safeExe = String(exePath).replace(/"/g, '')
-  const imageName = path.basename(safeExe) || 'DeepSeek Harness.exe'
+  // 同时兼容 Windows 反斜杠与 POSIX 风格的测试路径（在 Linux 上跑单测时 path.basename 不会按 \\ 切分）
+  const imageName = String(safeExe).split(/[\\/]/).pop() || 'DeepSeek Harness.exe'
 
   const batchContent = [
     '@echo off',

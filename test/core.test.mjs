@@ -331,7 +331,7 @@ test('cross-platform restart builders cover Windows, macOS, and Linux cleanly', 
   assert.equal(ghSrc.includes('GCM_'), false)
 })
 
-test('cross-version update checker detects blocked updates and syncCompatibilityFile cleans stale old-version exemptions', async () => {
+runtimeTest('cross-version update checker detects blocked updates and syncCompatibilityFile cleans stale old-version exemptions', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dpg-xupd-'))
   const profileDir = path.join(tmp, 'profiles', 'desktop')
   const guardDir = path.join(tmp, 'plugin-guard')
