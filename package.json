@@ -1,7 +1,7 @@
 {
   "name": "@autner/dsh-plugin-guard",
-  "version": "0.2.1",
-  "description": "DeepSeek Harness 插件守护：无版本限制自检、跨版自动体检放行、三色状态标记、故障自动暂停、跳过24h观察期安装、以及私有 GitHub 仓库一键同步 plugins.md。",
+  "version": "0.2.2",
+  "description": "DeepSeek Harness plugin guard: read-only-by-default compatibility audit, opt-in compatibility.json exemptions, manual pause/resume, cross-version update & rollback, and optional private GitHub plugins.md sync.",
   "icon": "assets/logo.svg",
   "license": "MIT",
   "publishConfig": {
@@ -23,6 +23,7 @@
     "assets",
     "src",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "dsh": {

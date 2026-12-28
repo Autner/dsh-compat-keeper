@@ -15,7 +15,6 @@ import {
 import {
   DEFAULT_PRIVATE_REPO,
   ensurePrivatePluginsRepo,
-  loginGithubViaBrowserGcm,
   openGithubUrlInBrowser,
   pollGithubDeviceFlow,
   pullPluginsMdFromGithub,
@@ -35,9 +34,11 @@ import { runSelfCheck } from '../core/selfcheck.js'
 import {
   clearGithubAuth,
   loadGithubAuth,
+  loadGuardSettings,
   loadGuardState,
   readJsonSafe,
   saveGithubAuth,
+  saveGuardSettings,
 } from '../core/storage.js'
 import { scheduleDesktopRestart } from './restart.js'
 
@@ -186,14 +187,17 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
     return () => {}
   }
 
-  async function doAudit(writeChanges = true, inspectRuntimeFibers = true) {
+  // writeChanges 传 null 时跟随用户设置（默认 autoFix=false，即只读体检、不改写官方配置）
+  async function doAudit(writeChanges = null, inspectRuntimeFibers = true) {
+    const effectiveWrite = writeChanges === null ? loadGuardSettings(guardDir).autoFix === true : writeChanges
     const selfCheck = runSelfCheck({ profileDir, hostContext: ctx })
+    const write = effectiveWrite || false
     return runFullAudit({
       profileDir,
       guardDir,
       selfCheck,
       hostContext: ctx,
-      writeChanges,
+      writeChanges: write,
       inspectRuntimeFibers,
     })
   }
@@ -208,18 +212,39 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
         const auth = loadGithubAuth(guardDir)
         return ok({
           ...state,
+          settings: loadGuardSettings(guardDir),
           pluginsMd: readPluginsMdFile(guardDir),
           github: sanitizeGithubStatus(auth, guardDir),
         })
       },
     },
     {
+      path: `${ROUTE_PREFIX}/settings`,
+      methods: ['GET', 'POST'],
+      requestBody: 'buffered',
+      fetch: async request => {
+        try {
+          if (request.method === 'GET') return ok({ settings: loadGuardSettings(guardDir) })
+          const body = await readBody(request)
+          const saved = saveGuardSettings(guardDir, { autoFix: body?.autoFix })
+          return ok({ settings: saved })
+        } catch (err) {
+          return fail('settings-failed', err instanceof Error ? err.message : String(err))
+        }
+      },
+    },
+    {
       path: `${ROUTE_PREFIX}/recheck`,
       methods: ['POST'],
       requestBody: 'buffered',
-      fetch: async () => {
+      fetch: async request => {
+        // body: { apply?: boolean }
+        //   apply=true  → 立即应用修复（写入 compatibility.json / package.json，备份 .bak-plugin-guard）
+        //   省略 apply  → 跟随设置 settings.autoFix（默认只读体检）
+        const body = await readBody(request)
+        const applyFlag = typeof body?.apply === 'boolean' ? body.apply : null
         try {
-          const state = await doAudit(true)
+          const state = await doAudit(applyFlag)
           const auth = loadGithubAuth(guardDir)
           return ok({
             ...state,
@@ -410,7 +435,7 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
           return ok({
             installed: true,
             spec: res.spec,
-            note: `已跳过 24h 观察期并成功安装 ${res.spec}，且已完成体检。请点击「立即重启」生效。`,
+            note: `已安装指定精确版本 ${res.spec}（已写入 pnpm minimumReleaseAgeExclude，写前已备份），并已完成体检。请点击「立即重启」生效。`,
           })
         } catch (err) {
           return fail('install-exact-failed', err instanceof Error ? err.message : String(err))
@@ -457,39 +482,6 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
           })
         } catch (err) {
           return fail('github-connect-failed', err instanceof Error ? err.message : String(err))
-        }
-      },
-    },
-    {
-      path: `${ROUTE_PREFIX}/github/browser-login`,
-      methods: ['POST'],
-      requestBody: 'buffered',
-      fetch: async request => {
-        const body = await readBody(request)
-        const repoName = typeof body.repoName === 'string' && body.repoName.trim()
-          ? body.repoName.trim()
-          : DEFAULT_PRIVATE_REPO
-        try {
-          const { token } = await loginGithubViaBrowserGcm({ forceInteractive: body.forceInteractive !== false })
-          const user = await verifyGithubToken(token)
-          const repo = await ensurePrivatePluginsRepo(token, user.login, repoName)
-          const auth = {
-            token,
-            login: user.login,
-            method: 'browser-oauth',
-            repoName,
-            repoUrl: repo.htmlUrl,
-            connectedAt: new Date().toISOString(),
-            lastPushedAt: null,
-          }
-          saveGithubAuth(guardDir, auth)
-          return ok({
-            github: sanitizeGithubStatus(auth, guardDir),
-            repoCreated: repo.created,
-            private: repo.private,
-          })
-        } catch (err) {
-          return fail('github-browser-login-failed', err instanceof Error ? err.message : String(err))
         }
       },
     },

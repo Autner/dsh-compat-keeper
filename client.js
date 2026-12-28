@@ -2,7 +2,7 @@
  * dsh-plugin-guard 客户端 UI 模块（零构建、零外部依赖）
  *
  * 挂载 4 个官方扩展位：
- *   1. plugins.tab             -> 「插件」页顶部「🛡 兼容状态」总览页（三色列表 + GitHub 私有库推送 + 跳过24h安装）
+ *   1. plugins.tab             -> 「插件」页顶部「🛡 兼容状态」总览页（三色列表 + 应用修复 + GitHub 私有库推送 + 即时安装指定新版）
  *   2. plugins.detail.badge    -> 插件详情页标题旁的 🟡 跨版放行 / 🔴 已暂停 小徽章
  *   3. plugins.detail.section  -> 插件详情页下方的状态小卡与「用着有小 bug，先暂停」/「恢复」/「AI 诊断」按钮
  *   4. shell.overlay           -> 顶部提醒横幅（自检失败红条 / 升级续签后「立即重启」提示 / 黑匣子运行报错预警）
@@ -278,7 +278,7 @@ window.__ModuleLoader__.load({
         return h('div', { className: 'dpg-banner danger' },
           h('span', null, '🚨'),
           h('div', { style: { flex: 1 } },
-            h('strong', null, '插件守护自检失败（已主动停用自动改写）：'),
+            h('strong', null, '插件守护自检失败（已锁定全部配置写入）：'),
             ' 检测到 DSH 结构变化，为保护配置安全已停止写入。请复制诊断简报交给 AI 快速修复本插件。'
           ),
           h('button', {
@@ -579,10 +579,31 @@ window.__ModuleLoader__.load({
       const runRecheck = useCallback(async () => {
         setBusy(true); setNotice('')
         try {
-          cachedState = await apiCall('POST', '/recheck')
+          cachedState = await apiCall('POST', '/recheck', {})
           notifyListeners()
-          setNotice('体检完成，已按当前 DSH 版本刷新状态。')
+          const st = cachedState || {}
+          if (st.appliedThisRun === false) {
+            const n = st.pendingFixes || 0
+            setNotice(n > 0
+              ? `体检完成（只读，未改动任何配置）：发现 ${n} 项可应用的修复，点击「应用修复」写入 compatibility.json / package.json。`
+              : '体检完成（只读，未改动任何配置）：当前没有待应用的修复。')
+          } else {
+            setNotice('体检完成，已按当前 DSH 版本刷新状态。')
+          }
         } catch (e) { setNotice(`体检失败：${e.message}`) } finally { setBusy(false) }
+      }, [])
+
+      // 明确由用户点击后才写入官方配置（compatibility.json / package.json，写前自动备份 .bak-plugin-guard）
+      const runApply = useCallback(async () => {
+        setBusy(true); setNotice('')
+        try {
+          cachedState = await apiCall('POST', '/recheck', { apply: true })
+          notifyListeners()
+          const st = cachedState || {}
+          setNotice(st.pendingRestart
+            ? '已应用修复并写入配置（写入前已备份 .bak-plugin-guard），请点击「⚡ 立即重启生效」。'
+            : '已应用修复：当前没有需要重启才能生效的变更。')
+        } catch (e) { setNotice(`应用修复失败：${e.message}`) } finally { setBusy(false) }
       }, [])
 
       if (!state) {
@@ -628,6 +649,23 @@ window.__ModuleLoader__.load({
           setBriefText(r.brief)
           setPanel('brief')
         } catch (e) { setNotice(e.message) }
+      }
+
+      const handleToggleAutoFix = async () => {
+        setBusy(true); setNotice('')
+        const next = !(state.settings?.autoFix === true)
+        try {
+          await apiCall('POST', '/settings', { autoFix: next })
+          if (next) {
+            // 刚开启自动修复：立即按新设置体检一次
+            cachedState = await apiCall('POST', '/recheck', {})
+            notifyListeners()
+            setNotice('已开启「启动时自动应用修复」：启动体检与重新体检会自动写入 compatibility.json / package.json（写前备份 .bak-plugin-guard）。')
+          } else {
+            await refreshState()
+            setNotice('已切换为「只读体检」：启动时只检测、不改写任何 DSH 配置；需要修复时请点击「✅ 应用修复」。')
+          }
+        } catch (e) { setNotice(`保存设置失败：${e.message}`) } finally { setBusy(false) }
       }
 
       const handleRestart = async () => {
@@ -801,22 +839,41 @@ window.__ModuleLoader__.load({
             h('div', null,
               h('strong', null, scOk
                 ? `✅ 插件守护自检正常（DSH ${state.lastDshVersion || '未知'} · 无版本限制）`
-                : '🚨 插件守护自检失败（已主动停用全部自动修改）'
+                : '🚨 插件守护自检失败（已锁定全部配置写入）'
               ),
               h('div', { style: { fontSize: '12px', opacity: 0.85, marginTop: '3px' } },
                 scOk
-                  ? `上次体检：${state.lastRunAt ? new Date(state.lastRunAt).toLocaleString() : '刚刚'} · 预设异常：${(state.presets || []).length} 个`
+                  ? `上次体检：${state.lastRunAt ? new Date(state.lastRunAt).toLocaleString() : '刚刚'} · 预设异常：${(state.presets || []).length} 个 · 模式：${state.settings?.autoFix === true ? '启动时自动应用修复' : '只读体检（不改写 DSH 配置）'}`
                   : (state.selfCheck?.failed || []).map(f => f.message).join('；')
+              ),
+              h('div', { style: { fontSize: '12px', opacity: 0.8, marginTop: '4px' } },
+                (state.appliedThisRun === false && (state.pendingFixes || 0) > 0)
+                  ? `⚠ 发现 ${state.pendingFixes} 项待应用的修复（写入 compatibility.json / 从 package.json 的 dsh.profile.bundles 启用或暂停插件），尚未改动任何配置。`
+                  : '只读体检只读取 app.asar、profile 配置与 node_modules；只有你点击「应用修复」或打开下方开关后才会写入，写前自动备份 .bak-plugin-guard。'
               )
             ),
             h('div', { className: 'dpg-actions' },
               !scOk
                 ? h('button', { className: 'dpg-btn danger sm', onClick: () => handleOpenBrief('__self__') }, '📋 复制给 AI 修复本插件')
                 : null,
+              (scOk && (state.pendingFixes || 0) > 0)
+                ? h('button', { className: 'dpg-btn primary sm', disabled: busy, onClick: runApply }, `✅ 应用修复 (${state.pendingFixes})`)
+                : null,
               state.pendingRestart
                 ? h('button', { className: 'dpg-btn primary sm', disabled: busy, onClick: handleRestart }, '⚡ 立即重启生效')
                 : null,
               h('button', { className: 'dpg-btn sm', disabled: busy, onClick: runRecheck }, '↻ 重新体检')
+            )
+          ),
+          h('div', { className: 'dpg-row', style: { marginTop: '8px' } },
+            h('label', { style: { fontSize: '12px', display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer' } },
+              h('input', {
+                type: 'checkbox',
+                checked: state.settings?.autoFix === true,
+                disabled: busy || !scOk,
+                onChange: handleToggleAutoFix,
+              }),
+              '启动时自动应用修复（开启后启动体检会自动写入 compatibility.json / package.json；默认关闭）'
             )
           )
         ),
@@ -854,7 +911,7 @@ window.__ModuleLoader__.load({
         // 提示条
         notice ? h('div', { className: 'dpg-card amber', style: { padding: '9px 13px' } }, notice) : null,
 
-        // 折叠操作面板：GitHub 双方式授权 / plugins.md / 跳过24h安装 / AI 简报
+        // 折叠操作面板：GitHub 双方式授权 / plugins.md / 即时安装指定新版 / AI 简报
         panel === 'github' ? h('div', { className: 'dpg-card' },
           h('div', { className: 'dpg-row', style: { marginBottom: '10px' } },
             h('strong', null, '授权登录你的 GitHub 账号（选择任意一种方式）'),
@@ -958,7 +1015,7 @@ window.__ModuleLoader__.load({
               )
             : h('div', null,
                 h('div', { style: { fontSize: '12px', opacity: 0.85, marginBottom: '8px' } },
-                  '粘贴 GitHub Personal Access Token（需具备 repo 权限，仅保存在本机 ~/.dsh/plugin-guard/，绝不上传）：'
+                  '粘贴 GitHub Personal Access Token（首次连接需创建私有库，请用带 repo scope 的 classic token；若已手动建好私有库 dsh-my-plugins，也可用仅授权该库 Contents 读写的 fine-grained token。Token 只保存在本机 ~/.dsh/plugin-guard/github-auth.json，仅用于 api.github.com）：'
                 ),
                 h('div', { style: { display: 'flex', gap: '8px', marginBottom: '10px' } },
                   h('input', {
@@ -981,9 +1038,9 @@ window.__ModuleLoader__.load({
         ) : null,
 
         panel === 'exact' ? h('div', { className: 'dpg-card' },
-          h('strong', null, '⚡ 跳过 24 小时观察期安装指定新版'),
+          h('strong', null, '⚡ 即时安装指定新版（pnpm minimumReleaseAgeExclude）'),
           h('div', { style: { fontSize: '12px', opacity: 0.85, margin: '6px 0 10px' } },
-            '解决刚发布不满 24 小时的适配新版被 pnpm 自动降级成旧版的问题。输入带精确版本号的包名（例如 my-dsh-plugin@1.2.0）：'
+            '如果刚发布不久的新版被 pnpm 的 minimumReleaseAge 策略解析成旧版，这里可以把「包名@精确版本」写入本机 pnpm-workspace.yaml 的 minimumReleaseAgeExclude 并安装该精确版本（写前备份 .bak-plugin-guard）。输入例如 my-dsh-plugin@1.2.0：'
           ),
           h('div', { style: { display: 'flex', gap: '8px' } },
             h('input', {
@@ -1068,7 +1125,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'dpg-actions' },
             h('button', { className: 'dpg-btn primary sm', disabled: busy || restoreJob?.running, onClick: handleCheckUpdates }, '🔍 检查跨版更新'),
             h('button', { className: 'dpg-btn sm', onClick: () => { setPulledInfo(null); setPanel(panel === 'pluginsMd' ? null : 'pluginsMd') } }, '📄 查看 plugins.md'),
-            h('button', { className: 'dpg-btn sm', onClick: () => setPanel(panel === 'exact' ? null : 'exact') }, '⚡ 跳过 24h 安装新版')
+            h('button', { className: 'dpg-btn sm', onClick: () => setPanel(panel === 'exact' ? null : 'exact') }, '⚡ 即时安装指定新版')
           )
         ),
 

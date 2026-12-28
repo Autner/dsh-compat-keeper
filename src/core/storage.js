@@ -78,6 +78,27 @@ export function saveGuardState(guardDir, state) {
   writeJsonAtomic(path.join(guardDir, 'state.json'), state)
 }
 
+/**
+ * 守护设置（仅保存在本机 ~/.dsh/plugin-guard/settings.json）
+ *   autoFix: 是否允许在启动体检时自动改写 DSH 官方配置文件
+ *            （compatibility.json / profile package.json / pnpm-workspace.yaml）。
+ *            默认 false：启动体检只读，任何改写都要用户点击「应用修复」或手动打开开关。
+ */
+export const DEFAULT_GUARD_SETTINGS = Object.freeze({ autoFix: false })
+
+export function loadGuardSettings(guardDir) {
+  const raw = readJsonSafe(path.join(guardDir, 'settings.json'), {}) || {}
+  return { ...DEFAULT_GUARD_SETTINGS, autoFix: raw.autoFix === true }
+}
+
+export function saveGuardSettings(guardDir, patch = {}) {
+  const current = loadGuardSettings(guardDir)
+  const next = { ...current }
+  if (typeof patch.autoFix === 'boolean') next.autoFix = patch.autoFix
+  writeJsonAtomic(path.join(guardDir, 'settings.json'), next)
+  return next
+}
+
 export function loadGithubAuth(guardDir) {
   return readJsonSafe(path.join(guardDir, 'github-auth.json'), null)
 }

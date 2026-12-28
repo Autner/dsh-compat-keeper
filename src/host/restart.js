@@ -1,6 +1,7 @@
 /**
  * 跨平台桌面端一键重启辅助（Windows / macOS / Linux）：
- * - Windows：生成临时 .cmd 批处理并通过 WMI Win32_Process.Create 脱离 Electron 进程树派发；
+ * - Windows：把可读的 .cmd 批处理与可读的 .ps1（WMI Win32_Process.Create 派发脚本）写到系统临时目录，
+ *   再用 `powershell -File <script.ps1>` 执行——不使用 -EncodedCommand，也没有任何混淆/隐藏负载；
  * - macOS：通过独立 /bin/sh 脚本优雅退出 DeepSeek Harness.app 并用 open -a 重新拉起；
  * - Linux：通过独立 /bin/sh 脚本结束旧进程并重新拉起桌面端（支持 AppImage 与常规安装路径）。
  */
@@ -96,6 +97,24 @@ export function buildWindowsRestartBatch(exePath, batchFilePath = null) {
   }
 }
 
+/**
+ * Windows 派发脚本（纯文本可读，落在 %TEMP%\dsh-plugin-guard-restart-<ts>.ps1）：
+ * 用 WMI Win32_Process.Create 拉起 `cmd.exe /d /c <batch>`，使重启进程脱离 Electron 的进程树/Job。
+ */
+export function buildWindowsWmiScript(cmdExe, batchFilePath) {
+  const psLiteral = str => `'${String(str).replace(/'/g, "''")}'`
+  return [
+    '# dsh-plugin-guard: restart DeepSeek Harness outside the Electron process tree.',
+    '# Only launched after the user clicks the restart button in the plugin UI.',
+    `$cmdExe = ${psLiteral(cmdExe)}`,
+    `$batch = ${psLiteral(batchFilePath)}`,
+    "$commandLine = '\"' + $cmdExe + '\" /d /c \"' + $batch + '\"'",
+    '$result = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $commandLine }',
+    'if ($result.ReturnValue -ne 0) { exit 1 }',
+    '',
+  ].join('\r\n')
+}
+
 export function buildMacRestartScript(appBundlePath) {
   const appName = path.basename(appBundlePath, '.app') || 'DeepSeek Harness'
   return [
@@ -129,35 +148,31 @@ export function scheduleDesktopRestart() {
       // Windows PowerShell 5.1 在 detached: true + windowsHide: true 下会直接空退出，因此这里必须用 detached: false + -NonInteractive）
       const cmdExe = resolveCmdExe()
       const psExe = resolvePowerShellExe()
-      const escapedCmd = cmdExe.replace(/'/g, "''")
-      const escapedBat = batchFilePath.replace(/'/g, "''")
-      const wmiOneLiner = `$c = '"' + '${escapedCmd}' + '" /d /c "' + '${escapedBat}' + '"'; $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $c }; if ($r.ReturnValue -ne 0) { exit 1 }`
-      const encoded = Buffer.from(wmiOneLiner, 'utf16le').toString('base64')
+      const scriptPath = batchFilePath.replace(/\.cmd$/i, '.ps1')
+      fs.writeFileSync(scriptPath, buildWindowsWmiScript(cmdExe, batchFilePath), 'utf8')
+
+      const fallback = () => {
+        try {
+          const fb = spawn(cmdExe, ['/d', '/c', batchFilePath], {
+            detached: true,
+            stdio: 'ignore',
+            windowsHide: true,
+          })
+          fb.unref()
+        } catch { /* ignore */ }
+      }
 
       try {
-        const child = spawn(psExe, ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand', encoded], {
+        // 可读的 .ps1 + -File（不使用 -EncodedCommand）；detached:false 是为了让 Windows PowerShell 5.1 能正常完成 WMI 调用
+        const child = spawn(psExe, ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', scriptPath], {
           detached: false,
           stdio: 'ignore',
           windowsHide: true,
         })
-        child.on('error', () => {
-          try {
-            const fb = spawn(cmdExe, ['/d', '/c', batchFilePath], {
-              detached: true,
-              stdio: 'ignore',
-              windowsHide: true,
-            })
-            fb.unref()
-          } catch { /* ignore */ }
-        })
+        child.on('error', fallback)
         child.unref()
       } catch {
-        const fb = spawn(cmdExe, ['/d', '/c', batchFilePath], {
-          detached: true,
-          stdio: 'ignore',
-          windowsHide: true,
-        })
-        fb.unref()
+        fallback()
       }
 
       return { scheduled: true, mode: 'windows-desktop', exe }

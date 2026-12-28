@@ -19,11 +19,19 @@ import {
 } from '../src/core/checker.js'
 import { DEFAULT_GITHUB_OAUTH_CLIENT_ID } from '../src/core/github.js'
 import { checkCrossVersionUpdates, detectBundledPnpm, normalizeRestoreSpec } from '../src/core/installer.js'
-import { buildLinuxRestartScript, buildMacRestartScript, buildWindowsRestartBatch } from '../src/host/restart.js'
+import { buildLinuxRestartScript, buildMacRestartScript, buildWindowsRestartBatch, buildWindowsWmiScript } from '../src/host/restart.js'
 import { installGuardRoutes, verifyRequestAccess } from '../src/host/routes.js'
 import { runSelfCheck } from '../src/core/selfcheck.js'
 import { evaluateUnmetRequirements, isExactSemver, satisfiesRange } from '../src/core/semver.js'
-import { readJsonSafe } from '../src/core/storage.js'
+import { loadGuardSettings, readJsonSafe, saveGuardSettings } from '../src/core/storage.js'
+
+// 部分用例需要本机安装 DeepSeek Harness 桌面端（读取真实 app.asar 与内置 pnpm）；
+// 在没有安装 DSH 的机器（例如 GitHub Actions 的 ubuntu-latest）上这些用例会被明确标记为 skipped。
+const HAS_DSH_RUNTIME = inspectDshRuntime().ok
+const runtimeTest = HAS_DSH_RUNTIME
+  ? test
+  : (name, fn) => test(name, { skip: 'DeepSeek Harness desktop runtime not installed on this machine' }, fn)
+
 
 test('semver matches DSH includePrerelease rules accurately', () => {
   assert.equal(isExactSemver('0.4.0-alpha.2'), true)
@@ -45,7 +53,7 @@ test('semver matches DSH includePrerelease rules accurately', () => {
   assert.deepEqual(unmet, {})
 })
 
-test('asar inspector reads live DeepSeek Harness app.asar and detects removed workflow-ptc', () => {
+runtimeTest('asar inspector reads live DeepSeek Harness app.asar and detects removed workflow-ptc', () => {
   const rt = inspectDshRuntime()
   assert.equal(rt.ok, true, rt.error)
   assert.equal(isExactSemver(rt.runtimeVersion), true)
@@ -77,7 +85,7 @@ test('self-check fails closed on missing profile manifest and produces AI brief'
   }
 })
 
-test('full audit classifies native / bridged / broken, syncs compatibility.json, and revives on update', async () => {
+runtimeTest('full audit classifies native / bridged / broken, syncs compatibility.json, and revives on update', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dpg-audit-'))
   const profileDir = path.join(tmp, 'profiles', 'desktop')
   const guardDir = path.join(tmp, 'plugin-guard')
@@ -167,7 +175,7 @@ test('full audit classifies native / bridged / broken, syncs compatibility.json,
   }
 })
 
-test('bundled pnpm detector finds DSH runtime node and pnpm.mjs, and restore specs target latest', () => {
+runtimeTest('bundled pnpm detector finds DSH runtime node and pnpm.mjs, and restore specs target latest', () => {
   const b = detectBundledPnpm()
   assert.equal(b.ok, true)
   assert.equal(b.mode, 'bundled')
@@ -180,7 +188,7 @@ test('bundled pnpm detector finds DSH runtime node and pnpm.mjs, and restore spe
   assert.equal(normalizeRestoreSpec({ name: 'bar', spec: 'github:owner/bar' }), 'github:owner/bar')
 })
 
-test('runtime fiber inspection detects pending-deps with rename hint and failed fibers without false startup alarms', async () => {
+runtimeTest('runtime fiber inspection detects pending-deps with rename hint and failed fibers without false startup alarms', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dpg-fiber-'))
   const profileDir = path.join(tmp, 'profiles', 'desktop')
   const guardDir = path.join(tmp, 'plugin-guard')
@@ -305,6 +313,22 @@ test('cross-platform restart builders cover Windows, macOS, and Linux cleanly', 
   assert.ok(linuxScript.includes("nohup '/opt/DeepSeek Harness/deepseek-harness'"))
 
   assert.equal(DEFAULT_GITHUB_OAUTH_CLIENT_ID, 'Ov23licJ9ibVWVnjBDBM')
+
+  // Windows launcher: readable .ps1 invoked with -File, never -EncodedCommand / base64 payloads
+  const wmi = buildWindowsWmiScript('C:\\Windows\\System32\\cmd.exe', 'C:\\Temp\\dsh-restart.cmd')
+  assert.ok(wmi.includes('Invoke-CimMethod'))
+  assert.ok(wmi.includes('Win32_Process'))
+  assert.ok(wmi.includes("'C:\\Temp\\dsh-restart.cmd'"))
+  assert.equal(wmi.includes('-EncodedCommand'), false)
+  assert.equal(wmi.includes('FromBase64String'), false)
+  const restartSrc = fs.readFileSync(new URL('../src/host/restart.js', import.meta.url), 'utf8')
+  assert.equal(restartSrc.includes("'-EncodedCommand'"), false)
+  assert.equal(restartSrc.includes("fromBase64"), false)
+  assert.ok(restartSrc.includes("'-File', scriptPath"))
+  // GCM / git credential helper path has been removed; GitHub access only uses documented HTTP endpoints
+  const ghSrc = fs.readFileSync(new URL('../src/core/github.js', import.meta.url), 'utf8')
+  assert.equal(ghSrc.includes('credential'), false)
+  assert.equal(ghSrc.includes('GCM_'), false)
 })
 
 test('cross-version update checker detects blocked updates and syncCompatibilityFile cleans stale old-version exemptions', async () => {
@@ -475,6 +499,140 @@ test('host HTTP routes enforce same-origin access checks and loopback guard on r
     const blockedBody = await blocked.json()
     assert.equal(blockedBody.ok, false)
     assert.equal(blockedBody.error.code, 'forbidden')
+    dispose()
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+runtimeTest('default audit is read-only: leaves DSH config untouched, reports pending fixes, and applies only on request', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dpg-ro-'))
+  const profileDir = path.join(tmp, 'profiles', 'desktop')
+  const guardDir = path.join(tmp, 'plugin-guard')
+  fs.mkdirSync(path.join(profileDir, 'node_modules', 'demo-bridged'), { recursive: true })
+  fs.mkdirSync(path.join(profileDir, 'node_modules', 'demo-broken'), { recursive: true })
+
+  const pkgFile = path.join(profileDir, 'package.json')
+  fs.writeFileSync(pkgFile, JSON.stringify({
+    name: 'dsh-profile-desktop',
+    dsh: { profile: { bundles: ['demo-bridged', 'demo-broken'] } },
+    dependencies: { 'demo-bridged': '2.0.0', 'demo-broken': '0.1.0' },
+  }, null, 2))
+  fs.writeFileSync(path.join(profileDir, 'node_modules', 'demo-bridged', 'package.json'), JSON.stringify({
+    name: 'demo-bridged', version: '2.0.0', engines: { dsh: '>=0.2.0 <0.3.0' },
+  }))
+  fs.writeFileSync(path.join(profileDir, 'node_modules', 'demo-broken', 'package.json'), JSON.stringify({
+    name: 'demo-broken', version: '0.1.0', dsh: { bundle: { patch: './cordis.patch.yml' } },
+  }))
+  fs.writeFileSync(path.join(profileDir, 'node_modules', 'demo-broken', 'cordis.patch.yml'),
+    `- insert:\n    - id: x\n      name: '@deepseek-ai/dsh-workflow-ptc'\n`)
+
+  try {
+    // settings default: autoFix off
+    assert.equal(loadGuardSettings(guardDir).autoFix, false)
+    const sc = runSelfCheck({ profileDir })
+    assert.equal(sc.ok, true, JSON.stringify(sc.failed))
+    const pkgBefore = fs.readFileSync(pkgFile, 'utf8')
+
+    const ro = await runFullAudit({ profileDir, guardDir, selfCheck: sc, writeChanges: false })
+    const byId = Object.fromEntries(ro.plugins.map(p => [p.id, p]))
+    assert.equal(ro.appliedThisRun, false)
+    assert.equal(ro.pendingRestart, false)
+    assert.equal(byId['demo-bridged'].status, 'bridged')
+    assert.equal(byId['demo-broken'].status, 'paused')
+    // nothing official was written
+    assert.equal(fs.existsSync(path.join(profileDir, 'compatibility.json')), false)
+    assert.equal(fs.readFileSync(pkgFile, 'utf8'), pkgBefore)
+    assert.ok(ro.pendingFixes >= 2, `expected pending fixes, got ${ro.pendingFixes}`)
+    assert.equal(byId['demo-bridged'].reason.includes('只读'), true)
+    assert.equal(byId['demo-broken'].reason.includes('只读'), true)
+
+    // explicit apply writes the fixes (with .bak-plugin-guard backups)
+    const applied = await runFullAudit({ profileDir, guardDir, selfCheck: sc, writeChanges: true })
+    assert.equal(applied.appliedThisRun, true)
+    assert.equal(applied.pendingFixes, 0)
+    assert.equal(applied.pendingRestart, true)
+    const compat = readJsonSafe(path.join(profileDir, 'compatibility.json'))
+    assert.deepEqual(compat['demo-bridged@2.0.0'], [sc.runtimeVersion])
+    const pkgAfter = readJsonSafe(pkgFile)
+    assert.equal(pkgAfter.dsh.profile.bundles.includes('demo-broken'), false)
+    assert.equal(fs.existsSync(`${pkgFile}.bak-plugin-guard`), true)
+
+    // a follow-up read-only audit now finds nothing left to apply
+    const ro2 = await runFullAudit({ profileDir, guardDir, selfCheck: sc, writeChanges: false })
+    assert.equal(ro2.appliedThisRun, false)
+    assert.equal(ro2.pendingFixes, 0)
+
+    // settings persist
+    const saved = saveGuardSettings(guardDir, { autoFix: true })
+    assert.equal(saved.autoFix, true)
+    assert.equal(loadGuardSettings(guardDir).autoFix, true)
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+runtimeTest('settings route stores autoFix; read-only recheck does not write, apply=true does; browser-login route is gone', async () => {
+  const registered = new Map()
+  const fakeCtx = {
+    get(key) {
+      if (key === 'connection') {
+        return { fetch: { register(route) { registered.set(route.path, route); return () => registered.delete(route.path) } } }
+      }
+      return undefined
+    },
+  }
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dpg-routes2-'))
+  const profileDir = path.join(tmp, 'profiles', 'desktop')
+  const guardDir = path.join(tmp, 'plugin-guard')
+  fs.mkdirSync(path.join(profileDir, 'node_modules', 'demo-bridged'), { recursive: true })
+  fs.writeFileSync(path.join(profileDir, 'package.json'), JSON.stringify({
+    name: 'dsh-profile-desktop',
+    dsh: { profile: { bundles: ['demo-bridged'] } },
+    dependencies: { 'demo-bridged': '2.0.0' },
+  }))
+  fs.writeFileSync(path.join(profileDir, 'node_modules', 'demo-bridged', 'package.json'), JSON.stringify({
+    name: 'demo-bridged', version: '2.0.0', engines: { dsh: '>=0.2.0 <0.3.0' },
+  }))
+  const headers = {
+    host: '127.0.0.1:4321',
+    origin: 'http://127.0.0.1:4321',
+    'sec-fetch-site': 'same-origin',
+    'x-dsh-plugin-guard': '1',
+    'content-type': 'application/json',
+  }
+  try {
+    const dispose = installGuardRoutes(fakeCtx, { profileDir, guardDir, logger: console })
+    assert.equal(registered.has('/api/plugin-guard/github/browser-login'), false)
+    const settingsRoute = registered.get('/api/plugin-guard/settings')
+    assert.ok(settingsRoute)
+    const recheckRoute = registered.get('/api/plugin-guard/recheck')
+    assert.ok(recheckRoute)
+
+    const g0 = await (await settingsRoute.fetch(new Request('http://127.0.0.1:4321/api/plugin-guard/settings', { method: 'GET', headers }))).json()
+    assert.equal(g0.ok, true)
+    assert.equal(g0.value.settings.autoFix, false)
+
+    const setRes = await (await settingsRoute.fetch(new Request('http://127.0.0.1:4321/api/plugin-guard/settings', {
+      method: 'POST', headers, body: JSON.stringify({ autoFix: false }),
+    }))).json()
+    assert.equal(setRes.value.settings.autoFix, false)
+
+    // read-only recheck (no apply): must not create compatibility.json
+    const r1 = await (await recheckRoute.fetch(new Request('http://127.0.0.1:4321/api/plugin-guard/recheck', {
+      method: 'POST', headers, body: JSON.stringify({}),
+    }))).json()
+    assert.equal(r1.ok, true)
+    assert.equal(r1.value.appliedThisRun, false)
+    assert.equal(fs.existsSync(path.join(profileDir, 'compatibility.json')), false)
+
+    // explicit apply=true writes the exemption
+    const r2 = await (await recheckRoute.fetch(new Request('http://127.0.0.1:4321/api/plugin-guard/recheck', {
+      method: 'POST', headers, body: JSON.stringify({ apply: true }),
+    }))).json()
+    assert.equal(r2.ok, true)
+    assert.equal(r2.value.appliedThisRun, true)
+    assert.equal(fs.existsSync(path.join(profileDir, 'compatibility.json')), true)
     dispose()
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true })

@@ -141,7 +141,7 @@ function ensureBundleEnabledInManifest(profileDir, pkgName) {
 }
 
 /**
- * 安装单个指定版本插件（绕过 24 小时观察期 + 启用 bundle + 立刻体检放行）
+ * 安装单个指定版本插件（把 包名@精确版本 写入 pnpm-workspace.yaml 的 minimumReleaseAgeExclude + 启用 bundle；由用户手动触发）
  */
 export async function installSinglePlugin({ profileDir, guardDir, spec, hostContext }) {
   const cleaned = String(spec || '').trim()
@@ -269,7 +269,7 @@ export async function checkCrossVersionUpdates({
 
 /**
  * 跨版更新单个插件到指定版本（或回退到更新前版本）：
- * 绕过官方更新器的版本号硬拦与 24h 观察期，记录上一版本供随时回退，装完立刻体检并自动续签新版通行证。
+ * 安装用户选定的精确版本（用户显式点击触发；把 包名@版本 加入 pnpm minimumReleaseAgeExclude），记录上一版本供随时回退，装完立刻体检并续签新版通行证。
  */
 export async function updatePluginToVersion({
   profileDir,

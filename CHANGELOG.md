@@ -1,0 +1,40 @@
+# Changelog
+
+## 0.2.2 — 2026-12-28
+
+Behaviour changes for a smaller, explicit write surface:
+
+- **Read-only by default.** Startup audits and "Re-check" no longer modify DSH configuration files
+  unless the user clicks **Apply fixes** or enables **Auto-apply on startup** in the new settings
+  (`~/.dsh/plugin-guard/settings.json`, `autoFix` defaults to `false`). Pending fixes are counted and
+  shown (`pendingFixes` in the state / `⚠ N 项待应用的修复` in the UI).
+- New host routes: `GET/POST /api/plugin-guard/settings`, and `POST /api/plugin-guard/recheck` now
+  accepts `{ "apply": true }` to apply fixes explicitly (omitting `apply` follows the `autoFix`
+  setting). Existing explicit user actions (pause, resume, install exact version, update/rollback)
+  behave as before.
+- **Removed the Git Credential Manager path.** `loginGithubViaBrowserGcm` (`git credential fill`)
+  and the `POST /api/plugin-guard/github/browser-login` route are gone. GitHub authorization uses
+  only the standard OAuth Device Flow (`https://github.com/login/device`) or a pasted token; the UI
+  already only used these two.
+- **Windows restart helper no longer uses `-EncodedCommand`.** It now writes a readable
+  `dsh-plugin-guard-restart-<ts>.ps1` next to the `.cmd` in the temp directory and runs
+  `powershell -File <script.ps1> -ExecutionPolicy Bypass`; the script content is plain text
+  (WMI `Win32_Process.Create`).
+- Wording: "跳过 24h 观察期" is now described as installing an exact version via pnpm's
+  `minimumReleaseAgeExclude` (still user-triggered, still backed up).
+- Added English documentation, a "what it reads / writes / when" table, network endpoint list,
+  uninstall/restore notes, a GitHub Actions test workflow, and tests for the read-only default.
+- `description` in `package.json` rewritten in English to match the actual feature set.
+
+## 0.2.1 — 2026-12-26
+
+- Scoped package `@autner/dsh-plugin-guard`, PNG icon, same-origin route guard, Trusted Publishing.
+
+## 0.2.0
+
+- Cross-version update checker, one-click updater, stale exemption cleanup, rollback.
+
+## 0.1.x
+
+- Initial release: compatibility audit, compatibility.json exemptions, quarantine and revive,
+  private GitHub `plugins.md` sync.

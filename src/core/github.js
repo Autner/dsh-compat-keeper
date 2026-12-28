@@ -1,8 +1,9 @@
 /**
  * GitHub 双模式授权与私有仓库（<owner>/dsh-my-plugins）同步 plugins.md
- *   - 浏览器登录授权（通过 Git Credential Manager OAuth 或标准 GitHub Device Flow）
- *   - 直接粘贴 GitHub 授权令牌（PAT Token）
- * 零外部依赖，仅使用 Node 内置 fetch 与 child_process。
+ *   - 浏览器授权：标准 GitHub OAuth Device Flow（仅 github.com 官方端点，scope=repo）
+ *   - 粘贴授权令牌（PAT Token）
+ * 零外部依赖：网络仅用 Node 内置 fetch，浏览器仅通过 openGithubUrlInBrowser 打开 https://github.com/ 链接。
+ * 所有 GitHub 请求只发往 https://api.github.com 与 https://github.com。
  */
 import { spawn } from 'node:child_process'
 
@@ -47,68 +48,6 @@ export function openGithubUrlInBrowser(url) {
     const child = spawn('xdg-open', [url], { detached: true, stdio: 'ignore' })
     child.unref()
   }
-}
-
-/**
- * 浏览器 OAuth 授权：通过本机 Git Credential Manager 拉起浏览器进入 GitHub 官方登录授权页
- * 用户在浏览器点「Authorize」后，直接拿回 OAuth Token，无需手动配置 client_id。
- */
-export function loginGithubViaBrowserGcm({ forceInteractive = true, timeoutMs = 180000 } = {}) {
-  return new Promise((resolve, reject) => {
-    const env = {
-      ...process.env,
-      GCM_PROVIDER: 'github',
-      GCM_GUI_PROMPT: 'true',
-      GCM_INTERACTIVE: forceInteractive ? 'always' : 'auto',
-      GIT_TERMINAL_PROMPT: '0',
-    }
-
-    let child
-    try {
-      child = spawn('git', ['credential', 'fill'], { env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
-    } catch (err) {
-      reject(new Error(`无法启动 git（请确认本机已安装 Git，或切换为 Token 授权方式）：${err.message}`))
-      return
-    }
-
-    let stdout = ''
-    let stderr = ''
-    let settled = false
-    const timer = setTimeout(() => {
-      if (settled) return
-      settled = true
-      try { child.kill() } catch { /* ignore */ }
-      reject(new Error('等待浏览器 GitHub 授权超时（3 分钟），请重试或改用 Token 授权。'))
-    }, timeoutMs)
-
-    child.stdout.on('data', chunk => { stdout += chunk.toString('utf8') })
-    child.stderr.on('data', chunk => { stderr += chunk.toString('utf8') })
-    child.on('error', err => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      reject(new Error(`调用浏览器授权失败（未找到 git）：${err.message}`))
-    })
-    child.on('close', code => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      const parsed = {}
-      for (const line of stdout.replace(/\r\n/g, '\n').split('\n')) {
-        const idx = line.indexOf('=')
-        if (idx > 0) parsed[line.slice(0, idx).trim()] = line.slice(idx + 1).trim()
-      }
-      if (parsed.password) {
-        resolve({ token: parsed.password, username: parsed.username || null, method: 'gcm-browser' })
-      } else {
-        const detail = stderr.trim().split('\n')[0] || `退出码 ${code}`
-        reject(new Error(`未能从浏览器获取到 GitHub 授权（${detail}）。如果尚未完成登录请重试，或切换为「粘贴 Token」方式。`))
-      }
-    })
-
-    child.stdin.write('protocol=https\nhost=github.com\n\n')
-    child.stdin.end()
-  })
 }
 
 /**

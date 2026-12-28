@@ -5,7 +5,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { runFullAudit } from './src/core/checker.js'
 import { runSelfCheck } from './src/core/selfcheck.js'
-import { ensureDir, resolveDshHome, resolveGuardDir, resolveProfileDir } from './src/core/storage.js'
+import { ensureDir, loadGuardSettings, resolveDshHome, resolveGuardDir, resolveProfileDir } from './src/core/storage.js'
 import { installGuardRoutes } from './src/host/routes.js'
 
 export const name = 'dsh-plugin-guard'
@@ -76,22 +76,24 @@ export function apply(ctx) {
   const executeAudit = async (stage, scope = ctx) => {
     try {
       const selfCheck = runSelfCheck({ profileDir, hostContext: scope })
+      // 默认只读体检：只有用户在设置里打开 autoFix 才会在启动阶段改写 DSH 官方配置
+      const { autoFix } = loadGuardSettings(guardDir)
       const state = await runFullAudit({
         profileDir,
         guardDir,
         selfCheck,
         hostContext: scope,
-        writeChanges: true,
+        writeChanges: autoFix === true,
         inspectRuntimeFibers: stage === 'runtime-10s',
       })
       if (!state.selfCheck?.ok) {
         writeBootDiag(guardDir, { stage, ok: false, failed: state.selfCheck?.failed })
-        logger.warn?.(`[dsh-plugin-guard] (${stage}) 自检失败，已主动停用自动改写：`, state.selfCheck?.failed)
+        logger.warn?.(`[dsh-plugin-guard] (${stage}) 自检失败，已停用自动改写：`, state.selfCheck?.failed)
       } else {
         const bridged = state.plugins.filter(p => p.status === 'bridged').length
         const paused = state.plugins.filter(p => p.status === 'paused').length
         const issues = state.plugins.filter(p => p.status === 'issue').length
-        writeBootDiag(guardDir, { stage, ok: true, dsh: state.lastDshVersion, bridged, paused, issues, pendingRestart: state.pendingRestart })
+        writeBootDiag(guardDir, { stage, ok: true, dsh: state.lastDshVersion, bridged, paused, issues, pendingRestart: state.pendingRestart, pendingFixes: state.pendingFixes || 0, mode: autoFix ? 'auto-fix' : 'read-only' })
         logger.info?.(`[dsh-plugin-guard] (${stage}) 体检完成：DSH ${state.lastDshVersion}，跨版放行 ${bridged}，异常 ${issues}，已暂停 ${paused}`)
       }
     } catch (err) {

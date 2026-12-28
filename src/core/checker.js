@@ -6,6 +6,7 @@ import path from 'node:path'
 import { hasBuiltinSpecifier } from './asar.js'
 import { evaluateUnmetRequirements, isExactSemver } from './semver.js'
 import {
+  loadGuardSettings,
   loadGuardState,
   readJsonSafe,
   saveGuardState,
@@ -298,7 +299,7 @@ function pkgNameFromCompatKey(compatKey) {
  * 读取/修改 compatibility.json（带备份 + 原子写）
  * 当为某插件新版本写入当前 DSH 通行证时，同时自动清理同一插件旧版本的残留通行证。
  */
-export function syncCompatibilityFile(profileDir, runtimeVersion, desiredBridgedKeys, removeKeys) {
+export function syncCompatibilityFile(profileDir, runtimeVersion, desiredBridgedKeys, removeKeys, { dryRun = false } = {}) {
   const compatPath = path.join(profileDir, 'compatibility.json')
   const current = readJsonSafe(compatPath, {}) || {}
   const next = {}
@@ -347,7 +348,7 @@ export function syncCompatibilityFile(profileDir, runtimeVersion, desiredBridged
     }
   }
 
-  if (changed) {
+  if (changed && !dryRun) {
     const sorted = {}
     for (const k of Object.keys(next).sort()) sorted[k] = next[k]
     writeJsonAtomic(compatPath, sorted, { backup: true })
@@ -474,7 +475,9 @@ export async function runFullAudit({
 
   const desiredBridgedKeys = []
   const removeCompatKeys = []
-  const pluginResults = []
+  let pendingDisables = 0
+let pendingEnables = 0
+const pluginResults = []
   // 同一宿主进程内保留待重启提示；若宿主 PID 已变化说明刚刚完成重启，重置为 false
   const sameHostProcess = prevState.lastHostPid !== undefined && prevState.lastHostPid === process.pid
   let needRestart = sameHostProcess ? Boolean(prevState.pendingRestart) : false
@@ -528,7 +531,9 @@ export async function runFullAudit({
     } else if (missingModules.length > 0) {
       status = 'paused'
       pauseKind = 'auto'
-      reason = `静态体检发现引用了当前 DSH ${runtimeVersion} 已移除的内置模块：${missingModules.join('、')}。已自动暂停保护软件稳定。`
+      reason = writeChanges
+        ? `静态体检发现引用了当前 DSH ${runtimeVersion} 已移除的内置模块：${missingModules.join('、')}。已自动暂停保护软件稳定。`
+        : `静态体检发现引用了当前 DSH ${runtimeVersion} 已移除的内置模块：${missingModules.join('、')}。建议暂停该插件；当前为只读体检，尚未改动任何配置。`
       quarantine[name] = {
         version: installedVer,
         kind: 'auto',
@@ -536,9 +541,13 @@ export async function runFullAudit({
         at: new Date().toISOString(),
         dshVersion: runtimeVersion,
       }
-      if (writeChanges && enabledBundles.has(name)) {
-        setBundleEnabled(profileDir, name, false)
-        needRestart = true
+      if (enabledBundles.has(name)) {
+        if (writeChanges) {
+          setBundleEnabled(profileDir, name, false)
+          needRestart = true
+        } else {
+          pendingDisables++
+        }
       }
       if (compatKey) removeCompatKeys.push(compatKey)
     } else if (fiberIssue && fiberIssue.phase === 'pending') {
@@ -562,11 +571,17 @@ export async function runFullAudit({
       delete quarantine[name]
       status = 'bridged'
       const reqStr = Object.entries(unmet).map(([k, v]) => `${k} (${v})`).join(', ')
-      reason = `仅版本号声明过旧（要求 ${reqStr}），静态体检通过，已自动签发 ${runtimeVersion} 通行证放行。`
+      reason = writeChanges
+        ? `仅版本号声明过旧（要求 ${reqStr}），静态体检通过，已自动签发 ${runtimeVersion} 通行证放行。`
+        : `仅版本号声明过旧（要求 ${reqStr}），静态体检通过，可签发 ${runtimeVersion} 通行证放行。当前为只读体检，尚未写入 compatibility.json。`
       if (compatKey) desiredBridgedKeys.push(compatKey)
-      if (writeChanges && !enabledBundles.has(name)) {
-        setBundleEnabled(profileDir, name, true)
-        needRestart = true
+      if (!enabledBundles.has(name)) {
+        if (writeChanges) {
+          setBundleEnabled(profileDir, name, true)
+          needRestart = true
+        } else {
+          pendingEnables++
+        }
       }
     } else {
       delete quarantine[name]
@@ -603,11 +618,17 @@ export async function runFullAudit({
   }
 
   let newlyGranted = 0
+  let pendingCompatChanges = 0
   if (writeChanges) {
     const syncRes = syncCompatibilityFile(profileDir, runtimeVersion, desiredBridgedKeys, removeCompatKeys)
     newlyGranted = syncRes.newlyGranted
     if (newlyGranted > 0) needRestart = true
+  } else {
+    // 只读体检：模拟一次写入，告诉界面还有多少项修复尚未应用
+    const dryRes = syncCompatibilityFile(profileDir, runtimeVersion, desiredBridgedKeys, removeCompatKeys, { dryRun: true })
+    if (dryRes.changed) pendingCompatChanges = 1
   }
+  const pendingFixes = writeChanges ? 0 : (pendingCompatChanges + pendingDisables + pendingEnables)
 
   // 生成最新 plugins.md 落盘
   const latestPkg = readJsonSafe(pkgPath, pkg) || pkg
@@ -641,6 +662,9 @@ export async function runFullAudit({
     },
     pendingRestart: needRestart,
     pendingRestartCount: newlyGranted || prevState.pendingRestartCount || 0,
+    appliedThisRun: writeChanges,
+    pendingFixes,
+    settings: loadGuardSettings(guardDir),
     quarantine,
     runtimeErrors,
     updates,
