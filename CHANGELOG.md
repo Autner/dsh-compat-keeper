@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.3 — 2026-12-29
+
+- **Support unpacked `resources/app` DSH Desktop installations.** When DeepSeek Harness runs from an
+  unpacked `resources/app` directory instead of `resources/app.asar` (for example after desktop
+  bridge plugins such as `dsh-builtin-browser` unpack `app.asar` to `resources/app` and back up the
+  archive as `app.asar.before-bridge`, or in unpacked desktop builds), `detectAsarPath` and
+  `inspectDshRuntime` now detect and read `resources/app` cleanly while preserving Electron's
+  precedence (`app.asar` wins when both exist).
+- Fixed `process.argv` path parsing so `--frame-receiver-path .../app.asar.unpacked/...` is no
+  longer truncated into a nonexistent `app.asar` path, and empty `resources/app` directories remain
+  fail-closed.
+
 ## 0.2.2 — 2026-12-28
 
 Behaviour changes for a smaller, explicit write surface:

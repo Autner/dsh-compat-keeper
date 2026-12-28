@@ -1,6 +1,6 @@
 {
   "name": "@autner/dsh-plugin-guard",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "DeepSeek Harness plugin guard: read-only-by-default compatibility audit, opt-in compatibility.json exemptions, manual pause/resume, cross-version update & rollback, and optional private GitHub plugins.md sync.",
   "icon": "assets/logo.svg",
   "license": "MIT",

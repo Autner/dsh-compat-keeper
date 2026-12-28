@@ -1,69 +1,137 @@
 /**
- * 零依赖 ASAR 只读解析器 —— 直接读取本机当前安装的 DeepSeek Harness app.asar
+ * 零依赖 DSH 运行时只读解析器 —— 直接读取本机当前安装的 DeepSeek Harness
+ * `resources/app.asar`（打包态）或 `resources/app`（解包目录态，如部分桌面构建或
+ * `dsh-builtin-browser` 等桌面桥接插件解包后的布局），
  * 获取精确 DSH 运行时版本号与内置 @deepseek-ai/* 模块和子路径导出表。
  */
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 
-export function detectAsarPath(explicitPath) {
+function pushResourcesRuntimeCandidates(candidates, resourcesDir) {
+  if (!resourcesDir) return
+  // 与 Electron 加载优先级一致：存在 app.asar 时优先读取，不存在时回退到解包后的 resources/app 目录
+  candidates.push(path.join(resourcesDir, 'app.asar'))
+  candidates.push(path.join(resourcesDir, 'app'))
+}
+
+function isAsarPath(targetPath) {
+  return typeof targetPath === 'string' && path.basename(targetPath).toLowerCase() === 'app.asar'
+}
+
+function isValidRuntimeCandidate(candidate) {
+  try {
+    if (!candidate || !fs.existsSync(candidate)) return false
+    const st = fs.statSync(candidate)
+    if (st.isFile()) return true
+    if (!st.isDirectory()) return false
+    // 在 Electron 进程内，app.asar 会被虚拟文件系统映射为目录 (isDirectory() === true)
+    if (isAsarPath(candidate)) return true
+    // 解包目录 resources/app 至少应包含 package.json 或 DSH 运行时清单，避免误命中空目录
+    return (
+      fs.existsSync(path.join(candidate, 'package.json')) ||
+      fs.existsSync(path.join(candidate, 'dsh', 'node_modules', '@deepseek-ai', 'dsh', 'package.json'))
+    )
+  } catch {
+    return false
+  }
+}
+
+export function detectAsarPath(
+  explicitPath,
+  {
+    execPath = process.execPath,
+    argv = process.argv,
+    platform = process.platform,
+    env = process.env,
+    homedir = os.homedir(),
+  } = {}
+) {
   if (explicitPath && fs.existsSync(explicitPath)) return explicitPath
 
   const candidates = []
+  const args = [execPath, ...(argv || [])].filter(a => typeof a === 'string' && a.length > 0)
 
-  // 1. 从当前进程 argv / execPath 自动反推（Desktop Electron Host）
-  for (const arg of [process.execPath, ...(process.argv || [])]) {
-    if (typeof arg !== 'string') continue
-    const idx = arg.toLowerCase().indexOf('app.asar')
-    if (idx !== -1) {
-      candidates.push(arg.slice(0, idx + 'app.asar'.length))
+  // 1a. 优先从当前进程 argv 反推宿主实际加载的运行时根路径（精确区分 app.asar 与解包后的 resources/app）
+  for (const rawArg of args) {
+    const arg = rawArg.startsWith('--app-path=') ? rawArg.slice('--app-path='.length) : rawArg
+    // 精确匹配路径段 app.asar，避免误把 app.asar.unpacked 截断为不存在的 app.asar
+    const asarMatch = arg.match(/(?:^|[\\/])app\.asar(?=$|[\\/])/i)
+    if (asarMatch) {
+      candidates.push(arg.slice(0, asarMatch.index + asarMatch[0].length))
+      continue
     }
-    if (arg.toLowerCase().endsWith('deepseek harness.exe')) {
-      candidates.push(path.join(path.dirname(arg), 'resources', 'app.asar'))
+    const unpackedMatch = arg.match(/(?:^|[\\/])resources[\\/]app(?=$|[\\/])/i)
+    if (unpackedMatch) {
+      candidates.push(arg.slice(0, unpackedMatch.index + unpackedMatch[0].length))
+      continue
+    }
+    const dshModMatch = arg.match(/[\\/]dsh[\\/]node_modules[\\/]@deepseek-ai(?:$|[\\/])/i)
+    if (dshModMatch && dshModMatch.index > 0) {
+      candidates.push(arg.slice(0, dshModMatch.index))
     }
   }
 
-  // 2. 常见默认安装路径（Windows / macOS / Linux）
-  if (process.platform === 'win32') {
-    const localAppData = process.env.LOCALAPPDATA || ''
+  // 1b. 从可执行文件路径反推 resources/{app.asar, app}
+  for (const arg of args) {
+    const lower = arg.toLowerCase()
+    if (lower.endsWith('deepseek harness.exe') || lower.endsWith('/deepseek-harness') || lower.endsWith('\\deepseek-harness')) {
+      pushResourcesRuntimeCandidates(candidates, path.join(path.dirname(arg), 'resources'))
+    }
+    const macAppIdx = lower.indexOf('.app/contents/macos/')
+    if (macAppIdx !== -1 && lower.includes('deepseek harness')) {
+      pushResourcesRuntimeCandidates(candidates, path.join(arg.slice(0, macAppIdx + 4), 'Contents', 'Resources'))
+    }
+  }
+
+  // 2. 常见默认安装路径（Windows / macOS / Linux），均按 app.asar -> app 顺序探测
+  if (platform === 'win32') {
+    const localAppData = env?.LOCALAPPDATA || ''
     if (localAppData) {
-      candidates.push(path.join(localAppData, 'Programs', 'DeepSeek Harness', 'resources', 'app.asar'))
+      pushResourcesRuntimeCandidates(candidates, path.join(localAppData, 'Programs', 'DeepSeek Harness', 'resources'))
     }
-  } else if (process.platform === 'darwin') {
-    candidates.push('/Applications/DeepSeek Harness.app/Contents/Resources/app.asar')
+  } else if (platform === 'darwin') {
+    pushResourcesRuntimeCandidates(candidates, '/Applications/DeepSeek Harness.app/Contents/Resources')
+    if (homedir) {
+      pushResourcesRuntimeCandidates(candidates, path.join(homedir, 'Applications', 'DeepSeek Harness.app', 'Contents', 'Resources'))
+    }
   } else {
-    candidates.push('/opt/DeepSeek Harness/resources/app.asar')
-    candidates.push('/usr/lib/deepseek-harness/resources/app.asar')
+    pushResourcesRuntimeCandidates(candidates, '/opt/DeepSeek Harness/resources')
+    pushResourcesRuntimeCandidates(candidates, '/usr/lib/deepseek-harness/resources')
   }
 
+  const seen = new Set()
   for (const c of candidates) {
-    try {
-      if (!c || !fs.existsSync(c)) continue
-      const st = fs.statSync(c)
-      // 在 Electron 进程内，app.asar 会被虚拟文件系统映射为目录 (isDirectory() === true)
-      if (st.isFile() || st.isDirectory()) return c
-    } catch { /* ignore */ }
+    if (!c) continue
+    const key = platform === 'win32' ? c.toLowerCase() : c
+    if (seen.has(key)) continue
+    seen.add(key)
+    if (isValidRuntimeCandidate(c)) return c
   }
   return null
 }
 
-function inspectViaVirtualDirectory(asarPath) {
-  const dshPkgPath = path.join(asarPath, 'dsh', 'node_modules', '@deepseek-ai', 'dsh', 'package.json')
+function inspectViaDirectory(appPath) {
+  const layout = isAsarPath(appPath) ? 'asar' : 'unpacked'
+  const label = layout === 'asar' ? 'app.asar' : `解包目录 (${path.basename(appPath)})`
+  const dshPkgPath = path.join(appPath, 'dsh', 'node_modules', '@deepseek-ai', 'dsh', 'package.json')
   if (!fs.existsSync(dshPkgPath)) {
     return {
       ok: false,
-      error: 'app.asar 中未找到预期路径 dsh/node_modules/@deepseek-ai/dsh/package.json（DSH 打包结构可能已发生重大变更）',
-      asarPath,
+      error: `${label} 中未找到预期路径 dsh/node_modules/@deepseek-ai/dsh/package.json（DSH 打包结构可能已发生重大变更）`,
+      asarPath: appPath,
+      layout,
     }
   }
   const dshPkg = JSON.parse(fs.readFileSync(dshPkgPath, 'utf8'))
-  const appPkgPath = path.join(asarPath, 'package.json')
+  const appPkgPath = path.join(appPath, 'package.json')
   const appPkg = fs.existsSync(appPkgPath) ? JSON.parse(fs.readFileSync(appPkgPath, 'utf8')) : {}
   const runtimeVersion = dshPkg.version || appPkg.version || null
   if (!runtimeVersion) {
-    return { ok: false, error: '无法从 app.asar 解析当前 DSH 版本号', asarPath }
+    return { ok: false, error: `无法从 ${label} 解析当前 DSH 版本号`, asarPath: appPath, layout }
   }
 
-  const scopeDir = path.join(asarPath, 'dsh', 'node_modules', '@deepseek-ai')
+  const scopeDir = path.join(appPath, 'dsh', 'node_modules', '@deepseek-ai')
   const builtinPackages = new Map()
   if (fs.existsSync(scopeDir)) {
     for (const ent of fs.readdirSync(scopeDir, { withFileTypes: true })) {
@@ -88,7 +156,8 @@ function inspectViaVirtualDirectory(asarPath) {
 
   return {
     ok: true,
-    asarPath,
+    asarPath: appPath,
+    layout,
     runtimeVersion,
     desktopVersion: appPkg.version || runtimeVersion,
     builtinCount: builtinPackages.size,
@@ -106,16 +175,16 @@ function walkAsarTree(node, prefix = '', out = []) {
   return out
 }
 
-export function inspectDshRuntime(explicitAsarPath) {
-  const asarPath = detectAsarPath(explicitAsarPath)
+export function inspectDshRuntime(explicitAsarPath, detectOptions) {
+  const asarPath = detectAsarPath(explicitAsarPath, detectOptions)
   if (!asarPath) {
-    return { ok: false, error: '未找到 DeepSeek Harness 的 app.asar 安装文件', asarPath: null }
+    return { ok: false, error: '未找到 DeepSeek Harness 的 app.asar 或解包后的 resources/app 安装目录', asarPath: null }
   }
 
-  // 在 Electron 宿主内，app.asar 被当作虚拟目录读取，直接用目录模式（更快且不会触发 openSync 报错）
+  // 在 Electron 宿主内（app.asar 虚拟目录）或解包目录（resources/app）下，直接用目录模式读取
   try {
     if (fs.statSync(asarPath).isDirectory()) {
-      return inspectViaVirtualDirectory(asarPath)
+      return inspectViaDirectory(asarPath)
     }
   } catch { /* fall through to binary reader */ }
 
@@ -186,6 +255,7 @@ export function inspectDshRuntime(explicitAsarPath) {
     return {
       ok: true,
       asarPath,
+      layout: 'asar',
       runtimeVersion,
       desktopVersion: appPkg.version || runtimeVersion,
       builtinCount: builtinPackages.size,

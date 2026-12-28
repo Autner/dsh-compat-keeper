@@ -849,7 +849,7 @@ window.__ModuleLoader__.load({
               h('div', { style: { fontSize: '12px', opacity: 0.8, marginTop: '4px' } },
                 (state.appliedThisRun === false && (state.pendingFixes || 0) > 0)
                   ? `⚠ 发现 ${state.pendingFixes} 项待应用的修复（写入 compatibility.json / 从 package.json 的 dsh.profile.bundles 启用或暂停插件），尚未改动任何配置。`
-                  : '只读体检只读取 app.asar、profile 配置与 node_modules；只有你点击「应用修复」或打开下方开关后才会写入，写前自动备份 .bak-plugin-guard。'
+                  : '只读体检只读取 DSH 运行时（app.asar 或 resources/app）、profile 配置与 node_modules；只有你点击「应用修复」或打开下方开关后才会写入，写前自动备份 .bak-plugin-guard。'
               )
             ),
             h('div', { className: 'dpg-actions' },

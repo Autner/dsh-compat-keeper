@@ -21,7 +21,7 @@
 
 ### What it does
 
-- **Compatibility audit.** Reads the installed DSH `app.asar` to get the running DSH version and the list of built-in `@deepseek-ai/*` modules. For every installed third-party plugin it checks `engines.dsh` / `peerDependencies` (and `dsh` declarations), scans the plugin's `cordis.patch.yml` for references to built-in modules that no longer exist, and — about 10 seconds after startup, once DSH has settled — inspects Cordis runtime fibers to detect plugins stuck in "waiting for dependencies" or failed at startup.
+- **Compatibility audit.** Reads the installed DSH runtime (`resources/app.asar`, or unpacked `resources/app` when `app.asar` is absent) to get the running DSH version and the list of built-in `@deepseek-ai/*` modules. For every installed third-party plugin it checks `engines.dsh` / `peerDependencies` (and `dsh` declarations), scans the plugin's `cordis.patch.yml` for references to built-in modules that no longer exist, and — about 10 seconds after startup, once DSH has settled — inspects Cordis runtime fibers to detect plugins stuck in "waiting for dependencies" or failed at startup.
 - **Three-colour status.**
   - 🟢 **Native**: declared version range matches the running DSH and the plugin is healthy.
   - 🟡 **Version-exempted**: the only problem is an outdated `engines.dsh` range while the audit passes. With your confirmation, the plugin adds `"<pkg>@<version>": ["<DSH version>"]` to the profile's `compatibility.json` — DSH's version-exemption file. You can also drop or pause such a plugin instead.
@@ -117,7 +117,7 @@ Tests run with `node --test`; the ones that need a locally installed DeepSeek Ha
 
 ### 它能做什么
 
-- **兼容性体检**：读取本机 DSH `app.asar`，得到当前 DSH 版本与内置 `@deepseek-ai/*` 模块清单；逐个检查已安装第三方插件的 `engines.dsh` / `peerDependencies`（以及 `dsh` 声明），扫描插件 `cordis.patch.yml` 是否引用了已不存在的内置模块；启动约 10 秒后再检查 Cordis 运行态 fiber，识别卡在「等待依赖」或启动失败的插件。
+- **兼容性体检**：读取本机 DSH 运行时（`resources/app.asar`，或在解包布局下回退读取 `resources/app`），得到当前 DSH 版本与内置 `@deepseek-ai/*` 模块清单；逐个检查已安装第三方插件的 `engines.dsh` / `peerDependencies`（以及 `dsh` 声明），扫描插件 `cordis.patch.yml` 是否引用了已不存在的内置模块；启动约 10 秒后再检查 Cordis 运行态 fiber，识别卡在「等待依赖」或启动失败的插件。
 - **三色状态**：
   - 🟢 **原生兼容**：版本声明匹配且运行正常；
   - 🟡 **跨版放行**：仅 `engines.dsh` 声明过旧而体检通过。经你确认后，向 profile 的 `compatibility.json` 写入 `"<包名>@<版本>": ["<DSH 版本>"]`（DSH 的版本豁免文件）；你也可以选择不签发而直接暂停；

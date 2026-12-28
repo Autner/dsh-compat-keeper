@@ -27,13 +27,13 @@ export function runSelfCheck({ profileDir, asarPath, hostContext } = {}) {
     checks.push({
       id: 'asar-runtime',
       ok: false,
-      message: `app.asar 内置包数量异常（仅找到 ${runtime.builtinCount} 个 @deepseek-ai/* 包），DSH 打包目录结构可能已变更`,
+      message: `DSH 运行时内置包数量异常（仅找到 ${runtime.builtinCount} 个 @deepseek-ai/* 包），DSH 打包目录结构可能已变更`,
     })
   } else {
     checks.push({
       id: 'asar-runtime',
       ok: true,
-      message: `已读取 DSH ${runtime.runtimeVersion}（内置 ${runtime.builtinCount} 个 @deepseek-ai/* 模块）`,
+      message: `已读取 DSH ${runtime.runtimeVersion}（内置 ${runtime.builtinCount} 个 @deepseek-ai/* 模块${runtime.layout === 'unpacked' ? '，解包目录模式' : ''}）`,
     })
   }
 

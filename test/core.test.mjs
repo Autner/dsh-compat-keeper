@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 
-import { hasBuiltinSpecifier, inspectDshRuntime } from '../src/core/asar.js'
+import { detectAsarPath, hasBuiltinSpecifier, inspectDshRuntime } from '../src/core/asar.js'
 import {
   addReleaseAgeExclude,
   buildPluginBrief,
@@ -61,6 +61,100 @@ runtimeTest('asar inspector reads live DeepSeek Harness app.asar and detects rem
   assert.equal(hasBuiltinSpecifier(rt.builtinPackages, '@deepseek-ai/dsh-tool-subagent'), true)
   assert.equal(hasBuiltinSpecifier(rt.builtinPackages, '@deepseek-ai/dsh-workflow-ptc'), false)
   assert.equal(hasBuiltinSpecifier(rt.builtinPackages, '@deepseek-ai/dsh-tool-workflow'), false)
+})
+
+test('runtime detector supports unpacked resources/app, prefers app.asar when both exist, and ignores app.asar.unpacked', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dpg-unpacked-'))
+  try {
+    const installDir = path.join(tmp, 'Programs', 'DeepSeek Harness')
+    const resourcesDir = path.join(installDir, 'resources')
+    const unpackedApp = path.join(resourcesDir, 'app')
+    const unpackedNative = path.join(resourcesDir, 'app.asar.unpacked', 'lib', 'native', 'frame-forwarding.node')
+    const dshModDir = path.join(unpackedApp, 'dsh', 'node_modules', '@deepseek-ai')
+
+    fs.mkdirSync(path.dirname(unpackedNative), { recursive: true })
+    fs.writeFileSync(unpackedNative, '')
+    fs.mkdirSync(path.join(dshModDir, 'dsh'), { recursive: true })
+    fs.mkdirSync(path.join(dshModDir, 'dsh-plugin-manager'), { recursive: true })
+    fs.writeFileSync(path.join(unpackedApp, 'package.json'), JSON.stringify({
+      name: '@deepseek-ai/dsh-desktop',
+      version: '0.4.0-rc.1',
+    }))
+    fs.writeFileSync(path.join(dshModDir, 'dsh', 'package.json'), JSON.stringify({
+      name: '@deepseek-ai/dsh',
+      version: '0.4.0-rc.1',
+    }))
+    fs.writeFileSync(path.join(dshModDir, 'dsh-plugin-manager', 'package.json'), JSON.stringify({
+      name: '@deepseek-ai/dsh-plugin-manager',
+      version: '0.4.0-rc.1',
+      exports: { '.': './index.js', './tools': './tools.js' },
+    }))
+    // 模拟桌面桥接插件把 app.asar 备份为 app.asar.before-bridge 后仅保留解包目录 resources/app
+    fs.writeFileSync(path.join(resourcesDir, 'app.asar.before-bridge'), 'backup')
+
+    // 1. 通过模拟宿主的 argv（同时含 resources/app 入口和 app.asar.unpacked 参数）识别解包目录
+    const detectedFromArgv = detectAsarPath(undefined, {
+      execPath: path.join(installDir, 'DeepSeek Harness.exe'),
+      argv: [
+        path.join(unpackedApp, 'dsh', 'node_modules', '@deepseek-ai', 'dsh-desktop-host', 'lib', 'index.js'),
+        path.join(unpackedApp, 'dsh'),
+        '--frame-receiver-path',
+        unpackedNative,
+      ],
+      platform: 'win32',
+      env: { LOCALAPPDATA: tmp },
+      homedir: tmp,
+    })
+    assert.equal(detectedFromArgv, unpackedApp)
+
+    // 2. 通过默认安装路径（非宿主进程）回退到 resources/app，且能正确解析版本号和内置模块
+    const rt = inspectDshRuntime(undefined, {
+      execPath: process.execPath,
+      argv: [],
+      platform: 'win32',
+      env: { LOCALAPPDATA: tmp },
+      homedir: tmp,
+    })
+    assert.equal(rt.ok, true, rt.error)
+    assert.equal(rt.layout, 'unpacked')
+    assert.equal(rt.asarPath, unpackedApp)
+    assert.equal(rt.runtimeVersion, '0.4.0-rc.1')
+    assert.equal(rt.builtinCount, 2)
+    assert.equal(hasBuiltinSpecifier(rt.builtinPackages, '@deepseek-ai/dsh-plugin-manager/tools'), true)
+    assert.equal(hasBuiltinSpecifier(rt.builtinPackages, '@deepseek-ai/dsh-workflow-ptc'), false)
+
+    // 3. 若同时存在 app.asar 与残留的 resources/app，默认探测应与 Electron 一致优先选择 app.asar
+    const fakeAsar = path.join(resourcesDir, 'app.asar')
+    fs.writeFileSync(fakeAsar, 'fake-asar')
+    const preferAsar = detectAsarPath(undefined, {
+      execPath: process.execPath,
+      argv: [],
+      platform: 'win32',
+      env: { LOCALAPPDATA: tmp },
+      homedir: tmp,
+    })
+    assert.equal(preferAsar, fakeAsar)
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('runtime detector ignores empty unpacked resources/app directory (fail-closed)', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dpg-empty-app-'))
+  try {
+    const emptyApp = path.join(tmp, 'Programs', 'DeepSeek Harness', 'resources', 'app')
+    fs.mkdirSync(emptyApp, { recursive: true })
+    const found = detectAsarPath(undefined, {
+      execPath: process.execPath,
+      argv: [],
+      platform: 'win32',
+      env: { LOCALAPPDATA: tmp },
+      homedir: tmp,
+    })
+    assert.equal(found, null)
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
 })
 
 test('extractPatchDeepseekSpecifiers skips disabled rows', () => {
