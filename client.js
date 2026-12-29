@@ -522,6 +522,7 @@ window.__ModuleLoader__.load({
       const [importText, setImportText] = useState('')
       const [importFilename, setImportFilename] = useState('')
       const [importPreview, setImportPreview] = useState(null)
+      const [showImportHelp, setShowImportHelp] = useState(false)
       const fileInputRef = useRef(null)
       const [restoreJob, setRestoreJob] = useState(null)
 
@@ -1196,12 +1197,25 @@ window.__ModuleLoader__.load({
               }, '🔍 解析预览'),
               h('button', {
                 className: 'dpg-btn sm',
+                onClick: () => setShowImportHelp(v => !v),
+              }, showImportHelp ? '收起格式说明' : '📖 格式说明'),
+              h('button', {
+                className: 'dpg-btn sm',
                 disabled: busy,
                 onClick: () => { setImportText(''); setImportFilename(''); setImportPreview(null) },
               }, '清空'),
               h('button', { className: 'dpg-btn sm', onClick: () => setPanel(null) }, '收起')
             )
           ),
+          showImportHelp ? h('div', { className: 'dpg-card', style: { marginBottom: '10px', padding: '10px 12px', fontSize: '12px', lineHeight: 1.65 } },
+            h('strong', null, '支持的清单格式（.md / .json / .txt）'),
+            h('ul', { style: { margin: '6px 0 0', paddingLeft: '18px' } },
+              h('li', null, 'Markdown / 纯文本：每行一个插件，行首前缀（-、*、+、1.、- [x]）与反引号均可选。未写版本号的 npm 包默认装最新版。'),
+              h('li', null, '外部来源两段写法：支持用 —、——、|、->、=>、 -- （带空格）或空格分隔，例如 dsh-purge-changer — github:owner/repo 或 pkg | https://.../pkg.tgz。'),
+              h('li', null, 'JSON：支持插件导出的 { "plugins": [...] }，也支持字符串数组 ["dshmarket", ...] 或对象数组 [{ "name": "...", "spec": "..." }]。'),
+              h('li', null, '自动跳过空行、标题、引用、注释及重复项；无法识别的行会在下方预览区按行号标出，不会盲目安装。')
+            )
+          ) : null,
           h('div', { style: { fontSize: '12px', opacity: 0.85, marginBottom: '8px' } },
             '可从本机选择 plugins.md / plugins.json / 纯文本文件，或直接在下方粘贴内容。点击「解析预览」后会先列出可安装的插件与无法识别的行，确认后才执行安装。',
             importFilename ? ` 当前文件：${importFilename}` : ''

@@ -35,6 +35,34 @@
 - **Fail-closed self-check.** If the plugin cannot read `app.asar` or the profile manifest layout changed, it reports a red banner with a diagnostic brief and locks all configuration writes.
 - **Restart helper.** A button schedules a desktop restart on Windows, macOS and Linux so changes take effect without closing the app by hand.
 
+### Manifest format (`plugins.md` / `plugins.json` / `.txt`)
+
+Both **Import local manifest** and **Pull from GitHub** use the same parser (`parsePluginsManifest`). You can export a file directly from the **Compat Status** tab or write one by hand:
+
+- **Markdown (`.md`) and plain text (`.txt`)**
+  - List markers are optional: `- `, `* `, `+ `, `1. `, `1) `, `- [x] `, `- [ ] `, or bare lines. Surrounding backticks or quotes are stripped.
+  - **Single token** (npm package or GitHub shorthand):
+    ```markdown
+    - `dshmarket`
+    - @biliye/dsh-voice-call
+    - dsh-ops@0.5.11
+    - github:owner/repo
+    - github:owner/repo#main
+    ```
+    npm packages without a version install `@latest`; a bare `github:owner/repo` uses `repo` as the package name.
+  - **Name + explicit source or version**: separate with `—` (default export), `——`, `|`, `->`, `=>`, ` -- ` (spaces on both sides), whitespace before `github:` / `git+https://` / `https://`, or a Markdown link `[pkg](https://...)`:
+    ```markdown
+    - `dsh-purge-changer` — `github:LZ-jun/dsh-purge-changer#054e78bf`
+    - dsh-purge-community | https://example.com/dsh-purge-community.tgz
+    dsh-purge-changer github:LZ-jun/dsh-purge-changer
+    ```
+  - **Ignored automatically**: blank lines, headings (`#`), blockquotes (`>`), horizontal rules (`---`), code fences, HTML comments, table dividers, `(无)` / `none`, trailing italic notes like `*(本机当前已暂停)*`, inline `# ...` / `// ...` comments after whitespace, `@autner/dsh-plugin-guard` itself, `@deepseek-ai/*` built-ins, and duplicates.
+- **JSON (`.json`)** — accepts any of three shapes:
+  - Exported manifest object: `{ "format": "dsh-plugin-guard-manifest", "version": 1, "plugins": [{ "name": "dshmarket", "spec": "dshmarket" }] }`
+  - String array: `["dshmarket", "@biliye/dsh-voice-call", "dsh-ops@0.5.11"]`
+  - Object array: `[{ "name": "dsh-purge-changer", "spec": "github:LZ-jun/dsh-purge-changer" }]` (`spec` defaults to `name` when omitted)
+- **Validation**: package names must be valid npm names (no spaces, non-ASCII characters, or leading `-`). External specs only allow `github:`, `https://`, or `git+https://`, and a bare `https://...` URL must include an explicit package name. Unrecognized lines are listed with line numbers and reasons during preview and skipped.
+
 ### Requirements and compatibility
 
 - DeepSeek Harness desktop app installed locally (the audit reads its `app.asar` and the bundled pnpm runtime).
@@ -131,6 +159,34 @@ Tests run with `node --test`; the ones that need a locally installed DeepSeek Ha
 - **可选的私有 GitHub 清单同步（`plugins.md`）**：把本机已启用插件清单推送到你 GitHub 账号下的私有仓库（默认 `<你>/dsh-my-plugins`，拒绝公开仓库）；换机后可拉取清单并安装缺失插件。授权方式为 GitHub 官方 OAuth Device Flow（`scope=repo`，无 Client Secret）或粘贴 Personal Access Token。
 - **Fail-Closed 自检**：若无法读取 `app.asar` 或 profile 清单结构变化，顶部亮红条并给出诊断简报，同时锁定全部配置写入。
 - **一键重启桌面端**：Windows / macOS / Linux 均支持，重启后配置生效。
+
+### 清单格式说明（`plugins.md` / `plugins.json` / `.txt`）
+
+**本地导入**与 **GitHub 云端拉取**共用同一套解析器（`parsePluginsManifest`）。你可以直接从「兼容状态」页导出清单，也可以按以下规则手写：
+
+- **Markdown（`.md`）与纯文本（`.txt`）**
+  - 行首前缀可选：支持 `- `、`* `、`+ `、`1. `、`1) `、`- [x] ` / `- [ ] `，也可以不写前缀每行一个；包名外层的反引号或引号会自动去掉。
+  - **单段写法**（npm 包或 GitHub 简写）：
+    ```markdown
+    - `dshmarket`
+    - @biliye/dsh-voice-call
+    - dsh-ops@0.5.11
+    - github:owner/repo
+    - github:owner/repo#main
+    ```
+    未指定版本的 npm 包在恢复时默认安装 `@latest`；单写 `github:owner/repo` 会以 `repo` 名称作为包名。
+  - **两段写法**（包名 + 来源或版本）：分隔符支持 `—`（插件默认导出格式）、`——`、`|`、`->`、`=>`、` -- `（两侧带空格），也支持在 `github:` / `git+https://` / `https://` 前直接用空格分隔，或写成 Markdown 链接 `[包名](https://...)`：
+    ```markdown
+    - `dsh-purge-changer` — `github:LZ-jun/dsh-purge-changer#054e78bf`
+    - dsh-purge-community | https://example.com/dsh-purge-community.tgz
+    dsh-purge-changer github:LZ-jun/dsh-purge-changer
+    ```
+  - **自动忽略的内容**：空行、标题（`#`）、引用（`>`）、分割线（`---`）、代码块围栏、HTML 注释、表格分隔线、`(无)` / `none`、行尾 `*(...)*` 备注、空格后的 `# ...` / `// ...` 注释、本插件自身（`@autner/dsh-plugin-guard`）、官方内置包（`@deepseek-ai/*`）以及重复条目。
+- **JSON（`.json`）**，支持三种结构：
+  - 插件导出对象：`{ "format": "dsh-plugin-guard-manifest", "version": 1, "plugins": [{ "name": "dshmarket", "spec": "dshmarket" }] }`
+  - 字符串数组：`["dshmarket", "@biliye/dsh-voice-call", "dsh-ops@0.5.11"]`
+  - 对象数组：`[{ "name": "dsh-purge-changer", "spec": "github:LZ-jun/dsh-purge-changer" }]`（`spec` 可省略，默认同 `name`）
+- **校验规则**：包名需符合 npm 规范（不含空格、中文，不以 `-` 开头）；外部来源仅接受 `github:`、`https://`、`git+https://`，裸 `https://...` 链接必须配包名（`包名 — https://...`）。无法识别的行会在预览阶段按行号标出原因并跳过，不会静默忽略或盲目安装。
 
 ### 环境要求与兼容范围
 
