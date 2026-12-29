@@ -6,7 +6,11 @@ import path from 'node:path'
 import {
   buildPluginBrief,
   dismissRollbackRecord,
-  parsePluginsMarkdown,
+  generatePluginsJson,
+  generatePluginsMarkdown,
+  isValidInstallSpec,
+  isValidNpmPackageName,
+  parsePluginsManifest,
   pausePluginManual,
   recordRuntimeError,
   resumePluginManual,
@@ -585,6 +589,70 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
       },
     },
     {
+      path: `${ROUTE_PREFIX}/export`,
+      methods: ['GET'],
+      requestBody: 'buffered',
+      fetch: async request => {
+        try {
+          const url = new URL(request.url, 'http://localhost')
+          const format = (url.searchParams.get('format') || 'md').toLowerCase()
+          const pkg = readJsonSafe(path.join(profileDir, 'package.json'), {}) || {}
+          const state = loadGuardState(guardDir)
+          const quarantine = state.quarantine || {}
+          if (format === 'json') {
+            const payload = generatePluginsJson(pkg, quarantine)
+            return ok({
+              format: 'json',
+              filename: 'plugins.json',
+              mime: 'application/json; charset=utf-8',
+              content: `${JSON.stringify(payload, null, 2)}\n`,
+            })
+          }
+          const content = generatePluginsMarkdown(pkg, quarantine)
+          return ok({
+            format: 'md',
+            filename: 'plugins.md',
+            mime: 'text/markdown; charset=utf-8',
+            content,
+          })
+        } catch (err) {
+          return fail('export-failed', err instanceof Error ? err.message : String(err))
+        }
+      },
+    },
+    {
+      path: `${ROUTE_PREFIX}/import/preview`,
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: async request => {
+        const body = await readBody(request)
+        const content = typeof body.content === 'string' ? body.content : ''
+        const filename = typeof body.filename === 'string' ? body.filename.trim() : ''
+        if (!content.trim()) {
+          return fail('invalid-input', '清单内容不能为空')
+        }
+        if (Buffer.byteLength(content, 'utf8') > 1024 * 1024) {
+          return fail('invalid-input', '清单文件过大（上限 1 MB）')
+        }
+        const ext = filename.toLowerCase().split('.').pop() || ''
+        const formatHint = ext === 'json' ? 'json' : (ext === 'md' || ext === 'markdown') ? 'markdown' : ext === 'txt' ? 'text' : undefined
+        const parsed = parsePluginsManifest(content, { formatHint })
+        const pkg = readJsonSafe(path.join(profileDir, 'package.json'), {}) || {}
+        const installed = new Set(Object.keys(pkg.dependencies || {}))
+        const missing = parsed.items.filter(item => !installed.has(item.name))
+        const alreadyInstalled = parsed.items.filter(item => installed.has(item.name))
+        return ok({
+          format: parsed.format,
+          filename: filename || null,
+          totalCount: parsed.items.length,
+          items: parsed.items,
+          missing,
+          alreadyInstalled,
+          invalidLines: parsed.invalidLines,
+        })
+      },
+    },
+    {
       path: `${ROUTE_PREFIX}/github/pull`,
       methods: ['POST'],
       requestBody: 'buffered',
@@ -599,15 +667,19 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
             owner: auth.login,
             repoName: auth.repoName || DEFAULT_PRIVATE_REPO,
           })
-          const parsed = parsePluginsMarkdown(pulled.content)
+          const parsed = parsePluginsManifest(pulled.content)
           const pkg = readJsonSafe(path.join(profileDir, 'package.json'), {}) || {}
           const installed = new Set(Object.keys(pkg.dependencies || {}))
-          const missing = parsed.filter(item => !installed.has(item.name))
+          const missing = parsed.items.filter(item => !installed.has(item.name))
+          const alreadyInstalled = parsed.items.filter(item => installed.has(item.name))
           return ok({
             repo: pulled.repo,
             content: pulled.content,
-            totalCount: parsed.length,
+            format: parsed.format,
+            totalCount: parsed.items.length,
             missing,
+            alreadyInstalled,
+            invalidLines: parsed.invalidLines,
           })
         } catch (err) {
           return fail('github-pull-failed', err instanceof Error ? err.message : String(err))
@@ -634,10 +706,21 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
               owner: auth.login,
               repoName: auth.repoName || DEFAULT_PRIVATE_REPO,
             })
-            const parsed = parsePluginsMarkdown(pulled.content)
+            const parsed = parsePluginsManifest(pulled.content)
             const pkg = readJsonSafe(path.join(profileDir, 'package.json'), {}) || {}
             const installed = new Set(Object.keys(pkg.dependencies || {}))
-            items = parsed.filter(item => !installed.has(item.name))
+            items = parsed.items.filter(item => !installed.has(item.name))
+          } else {
+            const sanitized = []
+            for (const item of items) {
+              const name = typeof item?.name === 'string' ? item.name.trim() : ''
+              const spec = typeof item?.spec === 'string' && item.spec.trim() ? item.spec.trim() : name
+              if (!isValidNpmPackageName(name) || !isValidInstallSpec(spec)) {
+                return fail('invalid-input', `包含无效的插件条目：${name || spec || '(空)'}`)
+              }
+              sanitized.push({ name, spec })
+            }
+            items = sanitized
           }
           const job = startBatchRestoreJob({ profileDir, guardDir, items, hostContext: ctx })
           return ok(job)

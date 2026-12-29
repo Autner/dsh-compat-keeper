@@ -12,7 +12,7 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react')
     const h = React.createElement
-    const { useState, useEffect, useCallback } = React
+    const { useState, useEffect, useCallback, useRef } = React
 
     const API = '/api/plugin-guard'
     const TAB_ID = 'dsh-plugin-guard'
@@ -510,7 +510,7 @@ window.__ModuleLoader__.load({
       const [filter, setFilter] = useState('all')
       const [busy, setBusy] = useState(false)
       const [notice, setNotice] = useState('')
-      const [panel, setPanel] = useState(null) // null | 'github' | 'pluginsMd' | 'exact' | 'brief'
+      const [panel, setPanel] = useState(null) // null | 'github' | 'pluginsMd' | 'import' | 'exact' | 'brief'
       const [briefText, setBriefText] = useState('')
       const [ghMode, setGhMode] = useState('browser') // 'browser' | 'token'
       const [ghToken, setGhToken] = useState('')
@@ -519,6 +519,10 @@ window.__ModuleLoader__.load({
       const [deviceOpened, setDeviceOpened] = useState(false)
       const [exactSpec, setExactSpec] = useState('')
       const [pulledInfo, setPulledInfo] = useState(null)
+      const [importText, setImportText] = useState('')
+      const [importFilename, setImportFilename] = useState('')
+      const [importPreview, setImportPreview] = useState(null)
+      const fileInputRef = useRef(null)
       const [restoreJob, setRestoreJob] = useState(null)
 
       // 浏览器 OAuth 设备码授权：在打开浏览器后自动后台轮询，用户在网页点完确认即自动完成绑定
@@ -760,14 +764,67 @@ window.__ModuleLoader__.load({
         } catch (e) { setNotice(e.message) } finally { setBusy(false) }
       }
 
-      const handleStartRestore = async () => {
-        if (!pulledInfo?.missing?.length) return
+      const handleStartRestore = async (itemsOverride = null) => {
+        const list = Array.isArray(itemsOverride) ? itemsOverride : pulledInfo?.missing
+        if (!list?.length) return
         setBusy(true); setNotice('')
         try {
-          const job = await apiCall('POST', '/github/restore', { items: pulledInfo.missing })
+          const job = await apiCall('POST', '/github/restore', { items: list })
           setRestoreJob(job)
           setNotice(`已开始批量恢复安装 ${job.total} 个插件（自动拉取最新版本并体检放行）…`)
         } catch (e) { setNotice(e.message) } finally { setBusy(false) }
+      }
+
+      const handleExportManifest = async fmt => {
+        setBusy(true); setNotice('')
+        try {
+          const r = await apiCall('GET', `/export?format=${encodeURIComponent(fmt)}`)
+          const blob = new Blob([r.content], { type: r.mime || 'text/plain; charset=utf-8' })
+          const url = URL.createObjectURL(blob)
+          const a = document.createElement('a')
+          a.href = url
+          a.download = r.filename || (fmt === 'json' ? 'plugins.json' : 'plugins.md')
+          document.body.appendChild(a)
+          a.click()
+          a.remove()
+          setTimeout(() => URL.revokeObjectURL(url), 1000)
+          setNotice(`已导出 ${a.download}`)
+        } catch (e) { setNotice(`导出失败：${e.message}`) } finally { setBusy(false) }
+      }
+
+      const runImportPreview = async (content, filename = '') => {
+        if (!String(content || '').trim()) {
+          setNotice('请先选择本地清单文件或粘贴插件清单内容。')
+          return
+        }
+        setBusy(true); setNotice('')
+        try {
+          const r = await apiCall('POST', '/import/preview', { content, filename })
+          setImportPreview(r)
+          const fmtLabel = r.format === 'json' ? 'JSON' : r.format === 'markdown' ? 'Markdown' : '纯文本'
+          const warnPart = r.invalidLines?.length ? `，另有 ${r.invalidLines.length} 行未能识别（已标出）` : ''
+          setNotice(`解析完成（${fmtLabel}）：共识别 ${r.totalCount} 个插件，本机已装 ${r.alreadyInstalled.length} 个，缺失 ${r.missing.length} 个${warnPart}。`)
+        } catch (e) {
+          setImportPreview(null)
+          setNotice(`解析失败：${e.message}`)
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      const handleImportFileChange = async ev => {
+        const file = ev.target?.files?.[0]
+        if (!file) return
+        try {
+          const text = await file.text()
+          setImportFilename(file.name)
+          setImportText(text)
+          await runImportPreview(text, file.name)
+        } catch (e) {
+          setNotice(`读取文件失败：${e.message}`)
+        } finally {
+          if (ev.target) ev.target.value = ''
+        }
       }
 
       const handleExactInstall = async () => {
@@ -1056,16 +1113,22 @@ window.__ModuleLoader__.load({
 
         panel === 'pluginsMd' ? h('div', { className: 'dpg-card' },
           h('div', { className: 'dpg-row', style: { marginBottom: '8px' } },
-            h('strong', null, pulledInfo ? `云端清单 (${pulledInfo.repo})` : '本机 plugins.md 清单'),
+            h('strong', null, pulledInfo ? `云端清单 (${pulledInfo.repo})` : '本机插件清单（查看与导出）'),
             h('div', { className: 'dpg-actions' },
               pulledInfo && pulledInfo.missing?.length > 0
                 ? h('button', {
                     className: 'dpg-btn primary sm',
-                    disabled: busy || restoreJob?.running,
-                    onClick: handleStartRestore,
+                    disabled: busy || restoreJob?.running || !scOk,
+                    onClick: () => handleStartRestore(pulledInfo.missing),
                   }, restoreJob?.running
                     ? `⏳ 安装中 (${restoreJob.done}/${restoreJob.total})…`
                     : `🚀 一键安装全部缺失插件 (${pulledInfo.missing.length} 个最新版)`)
+                : null,
+              !pulledInfo
+                ? [
+                    h('button', { key: 'exp-md', className: 'dpg-btn sm', disabled: busy, onClick: () => handleExportManifest('md') }, '⬇ 导出 plugins.md'),
+                    h('button', { key: 'exp-json', className: 'dpg-btn sm', disabled: busy, onClick: () => handleExportManifest('json') }, '⬇ 导出 plugins.json'),
+                  ]
                 : null,
               h('button', {
                 className: 'dpg-btn sm',
@@ -1077,6 +1140,16 @@ window.__ModuleLoader__.load({
           pulledInfo && pulledInfo.missing?.length > 0
             ? h('div', { style: { marginBottom: '8px', fontSize: '12px' } },
                 `本机尚未安装的插件（${pulledInfo.missing.length} 个）：${pulledInfo.missing.map(m => m.name).join('、')}`
+              )
+            : null,
+          pulledInfo && pulledInfo.invalidLines?.length > 0
+            ? h('div', { className: 'dpg-card amber', style: { marginBottom: '10px', padding: '10px 12px' } },
+                h('strong', { style: { fontSize: '12px' } }, `⚠ 云端清单中有 ${pulledInfo.invalidLines.length} 行未能识别（将跳过）：`),
+                h('ul', { style: { margin: '6px 0 0', paddingLeft: '18px', fontSize: '11.5px', lineHeight: 1.6 } },
+                  pulledInfo.invalidLines.slice(0, 20).map((row, idx) =>
+                    h('li', { key: idx }, `第 ${row.line} 行：${row.text} — ${row.reason}`)
+                  )
+                )
               )
             : null,
           restoreJob
@@ -1098,6 +1171,108 @@ window.__ModuleLoader__.load({
               )
             : null,
           h('div', { className: 'dpg-pre' }, pulledInfo ? pulledInfo.content : (state.pluginsMd || '(暂无内容)'))
+        ) : null,
+
+        panel === 'import' ? h('div', { className: 'dpg-card' },
+          h('div', { className: 'dpg-row', style: { marginBottom: '8px' } },
+            h('strong', null, '📂 导入本地插件清单（支持 .md / .json / .txt）'),
+            h('div', { className: 'dpg-actions' },
+              h('input', {
+                ref: fileInputRef,
+                type: 'file',
+                accept: '.md,.markdown,.json,.txt,text/markdown,application/json,text/plain',
+                style: { display: 'none' },
+                onChange: handleImportFileChange,
+              }),
+              h('button', {
+                className: 'dpg-btn primary sm',
+                disabled: busy,
+                onClick: () => fileInputRef.current?.click(),
+              }, '📁 选择本地文件'),
+              h('button', {
+                className: 'dpg-btn sm',
+                disabled: busy || !importText.trim(),
+                onClick: () => runImportPreview(importText, importFilename),
+              }, '🔍 解析预览'),
+              h('button', {
+                className: 'dpg-btn sm',
+                disabled: busy,
+                onClick: () => { setImportText(''); setImportFilename(''); setImportPreview(null) },
+              }, '清空'),
+              h('button', { className: 'dpg-btn sm', onClick: () => setPanel(null) }, '收起')
+            )
+          ),
+          h('div', { style: { fontSize: '12px', opacity: 0.85, marginBottom: '8px' } },
+            '可从本机选择 plugins.md / plugins.json / 纯文本文件，或直接在下方粘贴内容。点击「解析预览」后会先列出可安装的插件与无法识别的行，确认后才执行安装。',
+            importFilename ? ` 当前文件：${importFilename}` : ''
+          ),
+          h('textarea', {
+            className: 'dpg-input',
+            rows: 6,
+            style: { fontFamily: 'ui-monospace,Consolas,monospace', fontSize: '12px', marginBottom: '10px', resize: 'vertical' },
+            placeholder: '示例（Markdown / 纯文本每行一个，或粘贴完整 JSON）：\n- dshmarket\n- @biliye/dsh-voice-call\n- dsh-purge-changer — github:LZ-jun/dsh-purge-changer',
+            value: importText,
+            onChange: e => { setImportText(e.target.value); if (importPreview) setImportPreview(null) },
+          }),
+          importPreview ? h('div', null,
+            h('div', { className: `dpg-card ${importPreview.missing.length > 0 ? 'green' : ''}`, style: { marginBottom: '10px', padding: '10px 12px' } },
+              h('div', { className: 'dpg-row' },
+                h('div', { style: { fontSize: '12px' } },
+                  h('strong', null,
+                    `解析结果（${importPreview.format === 'json' ? 'JSON' : importPreview.format === 'markdown' ? 'Markdown' : '纯文本'}）：`
+                  ),
+                  `有效插件 ${importPreview.totalCount} 个 · 本机已装 ${importPreview.alreadyInstalled.length} 个 · 待安装 ${importPreview.missing.length} 个`
+                ),
+                importPreview.missing.length > 0
+                  ? h('button', {
+                      className: 'dpg-btn primary sm',
+                      disabled: busy || restoreJob?.running || !scOk,
+                      onClick: () => handleStartRestore(importPreview.missing),
+                    }, restoreJob?.running
+                      ? `⏳ 安装中 (${restoreJob.done}/${restoreJob.total})…`
+                      : `🚀 确认安装全部缺失插件 (${importPreview.missing.length} 个最新版)`)
+                  : null
+              ),
+              importPreview.missing.length > 0
+                ? h('div', { style: { fontSize: '12px', marginTop: '6px', lineHeight: 1.6 } },
+                    `待安装列表：${importPreview.missing.map(m => (m.spec && m.spec !== m.name ? `${m.name} (${m.spec})` : m.name)).join('、')}`
+                  )
+                : importPreview.totalCount > 0
+                ? h('div', { style: { fontSize: '12px', marginTop: '6px', opacity: 0.85 } }, '清单中识别到的插件在本机均已安装，无需重复安装。')
+                : null
+            ),
+            importPreview.invalidLines?.length > 0
+              ? h('div', { className: 'dpg-card amber', style: { marginBottom: '10px', padding: '10px 12px' } },
+                  h('strong', { style: { fontSize: '12px' } }, `⚠ 以下 ${importPreview.invalidLines.length} 行未能识别（将跳过，不会执行安装）：`),
+                  h('ul', { style: { margin: '6px 0 0', paddingLeft: '18px', fontSize: '11.5px', lineHeight: 1.6 } },
+                    importPreview.invalidLines.slice(0, 30).map((row, idx) =>
+                      h('li', { key: idx }, `第 ${row.line} 行：${row.text} — ${row.reason}`)
+                    )
+                  ),
+                  importPreview.invalidLines.length > 30
+                    ? h('div', { style: { fontSize: '11.5px', opacity: 0.8, marginTop: '4px' } }, `仅展示前 30 条，共 ${importPreview.invalidLines.length} 条。`)
+                    : null
+                )
+              : null
+          ) : null,
+          restoreJob
+            ? h('div', { className: `dpg-card ${restoreJob.running ? 'amber' : 'green'}`, style: { marginBottom: 0 } },
+                h('div', { className: 'dpg-row' },
+                  h('strong', null, restoreJob.running
+                    ? `正在批量安装插件 (${restoreJob.done}/${restoreJob.total})：${restoreJob.current || ''}`
+                    : (restoreJob.summary || '安装任务已结束')
+                  ),
+                  !restoreJob.running && restoreJob.succeeded?.length > 0
+                    ? h('button', { className: 'dpg-btn primary sm', onClick: handleRestart }, '⚡ 立即重启生效')
+                    : null
+                ),
+                restoreJob.failed?.length > 0
+                  ? h('div', { style: { fontSize: '12px', color: '#dc2626', marginTop: '6px' } },
+                      `安装失败（${restoreJob.failed.length} 个）：${restoreJob.failed.map(f => `${f.name}(${f.error})`).join('；')}`
+                    )
+                  : null
+              )
+            : null
         ) : null,
 
         panel === 'brief' ? h('div', { className: 'dpg-card' },
@@ -1124,7 +1299,8 @@ window.__ModuleLoader__.load({
           ),
           h('div', { className: 'dpg-actions' },
             h('button', { className: 'dpg-btn primary sm', disabled: busy || restoreJob?.running, onClick: handleCheckUpdates }, '🔍 检查跨版更新'),
-            h('button', { className: 'dpg-btn sm', onClick: () => { setPulledInfo(null); setPanel(panel === 'pluginsMd' ? null : 'pluginsMd') } }, '📄 查看 plugins.md'),
+            h('button', { className: 'dpg-btn sm', onClick: () => setPanel(panel === 'import' ? null : 'import') }, '📂 导入本地清单'),
+            h('button', { className: 'dpg-btn sm', onClick: () => { setPulledInfo(null); setPanel(panel === 'pluginsMd' ? null : 'pluginsMd') } }, '📄 清单查看 / 导出'),
             h('button', { className: 'dpg-btn sm', onClick: () => setPanel(panel === 'exact' ? null : 'exact') }, '⚡ 即时安装指定新版')
           )
         ),
@@ -1148,7 +1324,7 @@ window.__ModuleLoader__.load({
           )
         ) : null,
 
-        restoreJob && panel !== 'pluginsMd' ? h('div', { className: `dpg-card ${restoreJob.running ? 'amber' : 'green'}` },
+        restoreJob && panel !== 'pluginsMd' && panel !== 'import' ? h('div', { className: `dpg-card ${restoreJob.running ? 'amber' : 'green'}` },
           h('div', { className: 'dpg-row' },
             h('strong', null, restoreJob.running
               ? `任务进行中 (${restoreJob.done}/${restoreJob.total})：${restoreJob.current || ''}`

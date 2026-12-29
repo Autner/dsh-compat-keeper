@@ -268,24 +268,332 @@ export function generatePluginsMarkdown(pkgManifest, quarantineMap = {}) {
 }
 
 /**
- * 解析 plugins.md 清单（兼容新格式 `- \`name\` — \`spec\`` 与旧格式 `- name | spec`）
+ * 校验 npm 包名（支持 unscoped 与 @scope/name，禁止以 -/./_ 开头、禁止空白与路径穿越）
  */
-export function parsePluginsMarkdown(mdText) {
-  const items = []
-  for (const rawLine of String(mdText || '').replace(/\r\n/g, '\n').split('\n')) {
-    const line = rawLine.replace(/\s*\*\(.*?\)\*\s*$/, '').replace(/\s+#.*$/, '').trim()
-    if (!line.startsWith('- ')) continue
-    const body = line.slice(2).trim()
-    if (!body || body.startsWith('(')) continue
-    const sep = body.includes(' — ') ? ' — ' : body.includes('|') ? '|' : null
-    const parts = sep ? body.split(sep).map(s => s.trim().replace(/^`|`$/g, '')).filter(Boolean) : [body.replace(/^`|`$/g, '')]
-    const name = parts[0]
-    const spec = parts[1] || name
-    if (name && !isSelfPkg(name)) {
-      items.push({ name, spec })
+export function isValidNpmPackageName(name) {
+  if (typeof name !== 'string') return false
+  const s = name.trim()
+  if (!s || s.length > 214 || s.includes('..') || /\s/.test(s)) return false
+  return /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/i.test(s)
+}
+
+/**
+ * 校验插件安装来源（npm 包名/带版本、github:owner/repo[#ref]、https:// 或 git+https://）
+ */
+export function isValidInstallSpec(spec) {
+  if (typeof spec !== 'string') return false
+  const s = spec.trim()
+  if (!s || s.length > 512 || /\s/.test(s) || s.startsWith('-')) return false
+
+  if (s.startsWith('github:')) {
+    const rest = s.slice('github:'.length)
+    return /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+(?:#[a-zA-Z0-9._/-]+)?$/.test(rest) && !rest.includes('..')
+  }
+
+  if (s.startsWith('git+https://') || s.startsWith('https://')) {
+    try {
+      const u = new URL(s.startsWith('git+') ? s.slice(4) : s)
+      return u.protocol === 'https:' && Boolean(u.hostname)
+    } catch {
+      return false
     }
   }
-  return items
+
+  const atIdx = s.startsWith('@') ? s.indexOf('@', 1) : s.indexOf('@')
+  if (atIdx > 0) {
+    const pkg = s.slice(0, atIdx)
+    const ver = s.slice(atIdx + 1)
+    if (!isValidNpmPackageName(pkg)) return false
+    return /^[a-zA-Z0-9][a-zA-Z0-9._^~+-]*$/.test(ver)
+  }
+
+  return isValidNpmPackageName(s)
+}
+
+function stripTokenWrappers(raw) {
+  let s = String(raw || '').trim()
+  // Markdown link [label](url) -> url when label is just URL or text
+  const mdLink = s.match(/^\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)$/)
+  if (mdLink) s = mdLink[2].trim()
+  if ((s.startsWith('`') && s.endsWith('`')) || (s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+    s = s.slice(1, -1).trim()
+  }
+  return s
+}
+
+function extractNameFromNpmSpec(spec) {
+  const s = String(spec || '').trim()
+  const atIdx = s.startsWith('@') ? s.indexOf('@', 1) : s.indexOf('@')
+  return atIdx > 0 ? s.slice(0, atIdx) : s
+}
+
+function inferNameFromGithubSpec(spec) {
+  const rest = String(spec || '').slice('github:'.length)
+  const repoPart = rest.split('#')[0].split('/')[1] || ''
+  return repoPart.replace(/\.git$/i, '').toLowerCase()
+}
+
+function splitManifestLine(body) {
+  // 1. 显式分隔符：— / —— / | / -> / => / 带空白的 --
+  const sepPatterns = [
+    /\s*——\s*/,
+    /\s*—\s*/,
+    /\s*\|\s*/,
+    /\s*->\s*/,
+    /\s*=>\s*/,
+    /\s+--\s+/,
+  ]
+  for (const re of sepPatterns) {
+    const m = body.match(re)
+    if (m && m.index !== undefined) {
+      const left = body.slice(0, m.index).trim()
+      const right = body.slice(m.index + m[0].length).trim()
+      if (left && right) return [left, right]
+    }
+  }
+
+  // 2. Markdown 链接写成 `[pkg-name](https://...)`
+  const mdLink = body.match(/^\[([^\]]+)\]\((https:\/\/[^)\s]+)\)$/)
+  if (mdLink) {
+    const label = stripTokenWrappers(mdLink[1])
+    if (isValidNpmPackageName(label)) return [label, mdLink[2].trim()]
+  }
+
+  // 3. 空白分隔且第二段为外部来源（github: / git+https:// / https://）
+  const wsMatch = body.match(/^(\S+)\s+(`?(?:github:|git\+https:\/\/|https:\/\/)\S+`?)$/)
+  if (wsMatch) {
+    return [wsMatch[1], wsMatch[2]]
+  }
+
+  return [body]
+}
+
+function normalizeManifestEntry(rawName, rawSpec) {
+  const nameToken = stripTokenWrappers(rawName)
+  const specToken = rawSpec !== undefined ? stripTokenWrappers(rawSpec) : undefined
+
+  if (specToken !== undefined) {
+    if (!isValidNpmPackageName(nameToken)) {
+      return { ok: false, reason: `包名格式无效（${nameToken || '空'}）` }
+    }
+    if (!isValidInstallSpec(specToken)) {
+      return { ok: false, reason: `安装来源或版本格式无效（${specToken || '空'}）` }
+    }
+    return { ok: true, name: nameToken, spec: specToken }
+  }
+
+  // 单段条目：支持 pkg、pkg@version、github:owner/repo[#ref]
+  if (nameToken.startsWith('github:')) {
+    if (!isValidInstallSpec(nameToken)) {
+      return { ok: false, reason: `GitHub 来源格式无效（${nameToken}）` }
+    }
+    const inferred = inferNameFromGithubSpec(nameToken)
+    if (!isValidNpmPackageName(inferred)) {
+      return { ok: false, reason: `无法从 ${nameToken} 推断有效包名，请写成「包名 — ${nameToken}」` }
+    }
+    return { ok: true, name: inferred, spec: nameToken }
+  }
+
+  if (nameToken.startsWith('https://') || nameToken.startsWith('git+https://')) {
+    return { ok: false, reason: 'URL 来源缺少包名，请写成「包名 — https://...」' }
+  }
+
+  const pkgName = extractNameFromNpmSpec(nameToken)
+  if (!isValidNpmPackageName(pkgName) || !isValidInstallSpec(nameToken)) {
+    return { ok: false, reason: '不是有效的插件包名或安装来源' }
+  }
+  return { ok: true, name: pkgName, spec: nameToken }
+}
+
+/**
+ * 生成结构化、跨设备可移植的 plugins.json 清单（不含任何本机路径）
+ */
+export function generatePluginsJson(pkgManifest, quarantineMap = {}) {
+  const bundles = new Set(pkgManifest?.dsh?.profile?.bundles || [])
+  const deps = pkgManifest?.dependencies || {}
+
+  const allNames = [...new Set([...bundles, ...Object.keys(quarantineMap)])]
+    .filter(n => !n.startsWith('@deepseek-ai/') && !isSelfPkg(n))
+    .sort((a, b) => a.localeCompare(b))
+
+  const plugins = allNames.map(name => {
+    const rawSpec = deps[name] || ''
+    const isExternal = rawSpec.startsWith('github:') || rawSpec.startsWith('git+https://') || rawSpec.startsWith('https://')
+    return {
+      name,
+      spec: isExternal ? rawSpec : name,
+      sourceType: isExternal ? 'external' : 'npm',
+      paused: Boolean(quarantineMap[name]),
+    }
+  })
+
+  return {
+    format: 'dsh-plugin-guard-manifest',
+    version: 1,
+    generatedAt: new Date().toISOString(),
+    plugins,
+  }
+}
+
+/**
+ * 容错多格式插件清单解析器：支持 Markdown（含手写变体）、JSON、纯文本每行一个包名。
+ * 严格校验提取出的包名与来源；无法识别的行绝不静默丢弃或盲目安装，而是记录行号与原因返回。
+ */
+export function parsePluginsManifest(rawText, { formatHint } = {}) {
+  const normalized = String(rawText || '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')
+  const lines = normalized.split('\n')
+  const trimmed = normalized.trim()
+  const hint = typeof formatHint === 'string' ? formatHint.toLowerCase().trim() : ''
+
+  if (!trimmed) {
+    return { format: hint === 'json' ? 'json' : 'markdown', items: [], invalidLines: [], totalLines: lines.length }
+  }
+
+  const looksJson = hint === 'json' || (!hint && (trimmed.startsWith('{') || trimmed.startsWith('[')))
+  if (looksJson) {
+    let parsedJson
+    try {
+      parsedJson = JSON.parse(trimmed)
+    } catch (err) {
+      return {
+        format: 'json',
+        items: [],
+        invalidLines: [{
+          line: 1,
+          text: trimmed.split('\n')[0].slice(0, 120),
+          reason: `JSON 语法错误：${err instanceof Error ? err.message : String(err)}`,
+        }],
+        totalLines: lines.length,
+      }
+    }
+
+    const list = Array.isArray(parsedJson)
+      ? parsedJson
+      : (parsedJson && typeof parsedJson === 'object' && Array.isArray(parsedJson.plugins))
+      ? parsedJson.plugins
+      : null
+
+    if (!list) {
+      return {
+        format: 'json',
+        items: [],
+        invalidLines: [{
+          line: 1,
+          text: trimmed.slice(0, 120),
+          reason: 'JSON 结构不支持：根级应为插件数组，或包含 plugins 数组的对象',
+        }],
+        totalLines: lines.length,
+      }
+    }
+
+    const items = []
+    const invalidLines = []
+    const seen = new Set()
+
+    for (let i = 0; i < list.length; i++) {
+      const entry = list[i]
+      let res
+      if (typeof entry === 'string') {
+        res = normalizeManifestEntry(entry)
+      } else if (entry && typeof entry === 'object' && typeof entry.name === 'string') {
+        const hasSpec = typeof entry.spec === 'string' && entry.spec.trim().length > 0
+        res = hasSpec ? normalizeManifestEntry(entry.name, entry.spec) : normalizeManifestEntry(entry.name)
+      } else {
+        invalidLines.push({
+          line: i + 1,
+          text: JSON.stringify(entry).slice(0, 120),
+          reason: `第 ${i + 1} 项格式无效：应为字符串或包含 name 字段的对象`,
+        })
+        continue
+      }
+
+      if (!res.ok) {
+        invalidLines.push({
+          line: i + 1,
+          text: (typeof entry === 'string' ? entry : JSON.stringify(entry)).slice(0, 120),
+          reason: `第 ${i + 1} 项：${res.reason}`,
+        })
+        continue
+      }
+      if (isSelfPkg(res.name) || res.name.startsWith('@deepseek-ai/')) continue
+      if (seen.has(res.name)) continue
+      seen.add(res.name)
+      items.push({ name: res.name, spec: res.spec })
+    }
+
+    return { format: 'json', items, invalidLines, totalLines: lines.length }
+  }
+
+  // Markdown / 纯文本逐行容错解析
+  let hasMarkdownSyntax = hint === 'md' || hint === 'markdown'
+  const items = []
+  const invalidLines = []
+  const seen = new Set()
+
+  for (let i = 0; i < lines.length; i++) {
+    const rawLine = lines[i]
+    const lineNo = i + 1
+    // 去掉尾部斜体注释 *(...)* 以及空白后的行尾注释 # ... 或 // ...（保留 github:owner/repo#sha 与 https://）
+    const cleaned = rawLine
+      .replace(/\s*\*\(.*?\)\*\s*$/, '')
+      .replace(/\s+#.*$/, '')
+      .replace(/\s+\/\/.*$/, '')
+      .trim()
+
+    if (!cleaned) continue
+    if (/^#{1,6}\s+/.test(cleaned) || /^>/.test(cleaned) || /^([-*_])\1{2,}\s*$/.test(cleaned) || /^```/.test(cleaned)) {
+      hasMarkdownSyntax = true
+      continue
+    }
+    if (/^<!--.*-->$/.test(cleaned) || /^\|?[\s:-]+\|[\s|:-]*$/.test(cleaned)) {
+      hasMarkdownSyntax = true
+      continue
+    }
+
+    let body = cleaned
+    const listPrefix = body.match(/^(?:[-*+]\s+\[[ xX]\]\s+|[-*+]\s+|\d+[.)]\s+)/)
+    if (listPrefix) {
+      hasMarkdownSyntax = true
+      body = body.slice(listPrefix[0].length).trim()
+    }
+    if (body.includes('`')) hasMarkdownSyntax = true
+
+    if (!body) continue
+    if (/^[（(]\s*无\s*[）)]$/.test(body) || /^none$/i.test(body) || body === '无') continue
+
+    const parts = splitManifestLine(body)
+    const res = parts.length >= 2
+      ? normalizeManifestEntry(parts[0], parts[1])
+      : normalizeManifestEntry(parts[0])
+
+    if (!res.ok) {
+      invalidLines.push({
+        line: lineNo,
+        text: rawLine.trim().slice(0, 120),
+        reason: res.reason,
+      })
+      continue
+    }
+
+    if (isSelfPkg(res.name) || res.name.startsWith('@deepseek-ai/')) continue
+    if (seen.has(res.name)) continue
+    seen.add(res.name)
+    items.push({ name: res.name, spec: res.spec })
+  }
+
+  return {
+    format: hint === 'text' && !hasMarkdownSyntax ? 'text' : hasMarkdownSyntax ? 'markdown' : 'text',
+    items,
+    invalidLines,
+    totalLines: lines.length,
+  }
+}
+
+/**
+ * 解析 plugins.md 清单（向后兼容入口，内部复用容错多格式解析器）
+ */
+export function parsePluginsMarkdown(mdText) {
+  return parsePluginsManifest(mdText, { formatHint: 'markdown' }).items
 }
 
 function pkgNameFromCompatKey(compatKey) {

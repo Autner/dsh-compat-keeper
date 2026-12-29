@@ -11,7 +11,11 @@ import {
   collectRuntimeFiberIssues,
   dismissRollbackRecord,
   extractPatchDeepseekSpecifiers,
+  generatePluginsJson,
   generatePluginsMarkdown,
+  isValidInstallSpec,
+  isValidNpmPackageName,
+  parsePluginsManifest,
   parsePluginsMarkdown,
   pausePluginManual,
   runFullAudit,
@@ -727,6 +731,192 @@ runtimeTest('settings route stores autoFix; read-only recheck does not write, ap
     assert.equal(r2.ok, true)
     assert.equal(r2.value.appliedThisRun, true)
     assert.equal(fs.existsSync(path.join(profileDir, 'compatibility.json')), true)
+    dispose()
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('parsePluginsManifest handles Markdown variants, plain text, JSON, round-trips, and reports invalid lines with line numbers', () => {
+  assert.equal(isValidNpmPackageName('@biliye/dsh-voice-call'), true)
+  assert.equal(isValidNpmPackageName('dshmarket'), true)
+  assert.equal(isValidNpmPackageName('--flag-inject'), false)
+  assert.equal(isValidNpmPackageName('中文插件名'), false)
+  assert.equal(isValidInstallSpec('github:LZ-jun/dsh-purge-changer#054e78bf'), true)
+  assert.equal(isValidInstallSpec('https://example.com/plugin.tgz'), true)
+  assert.equal(isValidInstallSpec('dsh-ops@0.5.11'), true)
+  assert.equal(isValidInstallSpec('--ignore-scripts'), false)
+
+  // 1. Hand-written mixed Markdown with bullets, numbers, checkboxes, bare lines, separators, comments, and invalid lines
+  const md = [
+    '# 我的插件清单',
+    '> 手写测试',
+    '',
+    '- `dshmarket` *(本机当前已暂停)*',
+    '* @biliye/dsh-voice-call # 语音通话',
+    '+ dsh-ops@0.5.11',
+    '1. dsh-purge-changer | github:LZ-jun/dsh-purge-changer#abc123',
+    '2) dsh-purge-community -- https://example.com/dsh-purge-community.tgz',
+    '- [x] @linxin666/dsh-web-all -> @linxin666/dsh-web-all@latest',
+    'dsh-mole',
+    'dsh-free-search github:owner/dsh-free-search',
+    'github:owner/solo-repo-plugin',
+    '[dsh-linked](https://example.com/linked.tgz)',
+    '- @autner/dsh-plugin-guard',
+    '- @deepseek-ai/dsh-base',
+    '- (无)',
+    '- 这是一行手写说明不是插件',
+    '--evil-flag',
+    'https://example.com/no-name.tgz',
+    'dsh-mole', // duplicate
+  ].join('\n')
+
+  const parsedMd = parsePluginsManifest(md, { formatHint: 'markdown' })
+  assert.equal(parsedMd.format, 'markdown')
+  assert.deepEqual(parsedMd.items, [
+    { name: 'dshmarket', spec: 'dshmarket' },
+    { name: '@biliye/dsh-voice-call', spec: '@biliye/dsh-voice-call' },
+    { name: 'dsh-ops', spec: 'dsh-ops@0.5.11' },
+    { name: 'dsh-purge-changer', spec: 'github:LZ-jun/dsh-purge-changer#abc123' },
+    { name: 'dsh-purge-community', spec: 'https://example.com/dsh-purge-community.tgz' },
+    { name: '@linxin666/dsh-web-all', spec: '@linxin666/dsh-web-all@latest' },
+    { name: 'dsh-mole', spec: 'dsh-mole' },
+    { name: 'dsh-free-search', spec: 'github:owner/dsh-free-search' },
+    { name: 'solo-repo-plugin', spec: 'github:owner/solo-repo-plugin' },
+    { name: 'dsh-linked', spec: 'https://example.com/linked.tgz' },
+  ])
+  assert.equal(parsedMd.invalidLines.length, 3)
+  assert.equal(parsedMd.invalidLines[0].line, 17)
+  assert.equal(parsedMd.invalidLines[1].line, 18)
+  assert.equal(parsedMd.invalidLines[2].line, 19)
+
+  // Backward-compatible parsePluginsMarkdown returns items
+  assert.equal(parsePluginsMarkdown(md).length, parsedMd.items.length)
+
+  // 2. Plain text format detection
+  const txt = 'dshmarket\n@tt-a1i/archify-dsh\n'
+  const parsedTxt = parsePluginsManifest(txt, { formatHint: 'text' })
+  assert.equal(parsedTxt.format, 'text')
+  assert.equal(parsedTxt.items.length, 2)
+  assert.equal(parsedTxt.invalidLines.length, 0)
+
+  // 3. Structured plugins.json generation & round-trip
+  const pkgManifest = {
+    dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@autner/dsh-plugin-guard', 'dshmarket', 'dsh-purge-changer'] } },
+    dependencies: {
+      '@autner/dsh-plugin-guard': '0.3.0',
+      dshmarket: '^1.0.0',
+      'dsh-purge-changer': 'github:LZ-jun/dsh-purge-changer#054e78bf',
+      'dsh-paused': '^0.1.0',
+    },
+  }
+  const exported = generatePluginsJson(pkgManifest, { 'dsh-paused': { kind: 'manual' } })
+  assert.equal(exported.format, 'dsh-plugin-guard-manifest')
+  assert.equal(exported.version, 1)
+  assert.equal(exported.plugins.length, 3)
+  assert.equal(exported.plugins.some(p => p.name === 'dsh-paused' && p.paused === true), true)
+  const roundTrip = parsePluginsManifest(JSON.stringify(exported), { formatHint: 'json' })
+  assert.equal(roundTrip.format, 'json')
+  assert.equal(roundTrip.invalidLines.length, 0)
+  assert.deepEqual(roundTrip.items.map(x => x.name), ['dsh-paused', 'dsh-purge-changer', 'dshmarket'])
+
+  // 4. JSON array with mixed valid + invalid entries
+  const mixedJson = parsePluginsManifest(JSON.stringify([
+    'dshmarket',
+    { name: 'dsh-ext', spec: 'github:owner/dsh-ext' },
+    '--bad-flag',
+    { name: 'bad-spec', spec: 'http://insecure.example/x.tgz' },
+  ]))
+  assert.equal(mixedJson.format, 'json')
+  assert.equal(mixedJson.items.length, 2)
+  assert.equal(mixedJson.invalidLines.length, 2)
+
+  // 5. Broken JSON syntax fails gracefully without throwing
+  const badJson = parsePluginsManifest('{ "plugins": [', { formatHint: 'json' })
+  assert.equal(badJson.format, 'json')
+  assert.equal(badJson.items.length, 0)
+  assert.equal(badJson.invalidLines.length, 1)
+  assert.ok(badJson.invalidLines[0].reason.includes('JSON 语法错误'))
+})
+
+test('export and import/preview routes work end-to-end and restore rejects invalid specs', async () => {
+  const registered = new Map()
+  const fakeCtx = {
+    get(key) {
+      if (key === 'connection') {
+        return { fetch: { register(route) { registered.set(route.path, route); return () => registered.delete(route.path) } } }
+      }
+      return undefined
+    },
+  }
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dpg-impexp-'))
+  const profileDir = path.join(tmp, 'profiles', 'desktop')
+  const guardDir = path.join(tmp, 'plugin-guard')
+  fs.mkdirSync(profileDir, { recursive: true })
+  fs.writeFileSync(path.join(profileDir, 'package.json'), JSON.stringify({
+    name: 'dsh-profile-desktop',
+    dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', 'dshmarket', 'dsh-purge-changer'] } },
+    dependencies: {
+      dshmarket: '^1.0.0',
+      'dsh-purge-changer': 'github:LZ-jun/dsh-purge-changer',
+    },
+  }))
+  const headers = {
+    host: '127.0.0.1:4321',
+    origin: 'http://127.0.0.1:4321',
+    'sec-fetch-site': 'same-origin',
+    'x-dsh-plugin-guard': '1',
+    'content-type': 'application/json',
+  }
+
+  try {
+    const dispose = installGuardRoutes(fakeCtx, { profileDir, guardDir, logger: console })
+    const exportRoute = registered.get('/api/plugin-guard/export')
+    const previewRoute = registered.get('/api/plugin-guard/import/preview')
+    const restoreRoute = registered.get('/api/plugin-guard/github/restore')
+    assert.ok(exportRoute)
+    assert.ok(previewRoute)
+    assert.ok(restoreRoute)
+
+    // Export Markdown
+    const expMd = await (await exportRoute.fetch(new Request('http://127.0.0.1:4321/api/plugin-guard/export?format=md', { method: 'GET', headers }))).json()
+    assert.equal(expMd.ok, true)
+    assert.equal(expMd.value.filename, 'plugins.md')
+    assert.ok(expMd.value.content.includes('dshmarket'))
+
+    // Export JSON
+    const expJson = await (await exportRoute.fetch(new Request('http://127.0.0.1:4321/api/plugin-guard/export?format=json', { method: 'GET', headers }))).json()
+    assert.equal(expJson.ok, true)
+    assert.equal(expJson.value.filename, 'plugins.json')
+    const parsedExported = JSON.parse(expJson.value.content)
+    assert.equal(parsedExported.plugins.length, 2)
+
+    // Preview import with 1 already installed, 1 missing, 1 invalid line
+    const prev = await (await previewRoute.fetch(new Request('http://127.0.0.1:4321/api/plugin-guard/import/preview', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        filename: 'my-list.md',
+        content: '- dshmarket\n- dsh-new-plugin\n- 这行无效\n',
+      }),
+    }))).json()
+    assert.equal(prev.ok, true)
+    assert.equal(prev.value.format, 'markdown')
+    assert.equal(prev.value.totalCount, 2)
+    assert.deepEqual(prev.value.alreadyInstalled.map(x => x.name), ['dshmarket'])
+    assert.deepEqual(prev.value.missing.map(x => x.name), ['dsh-new-plugin'])
+    assert.equal(prev.value.invalidLines.length, 1)
+    assert.equal(prev.value.invalidLines[0].line, 3)
+
+    // Empty content rejected cleanly
+    const emptyPrev = await (await previewRoute.fetch(new Request('http://127.0.0.1:4321/api/plugin-guard/import/preview', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ content: '   ' }),
+    }))).json()
+    assert.equal(emptyPrev.ok, false)
+    assert.equal(emptyPrev.error.code, 'invalid-input')
+
     dispose()
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true })

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.0 — 2026-12-30
+
+- **Local manifest import and export (`.md` / `.json` / `.txt`).**
+  - Added a **Import local manifest** panel in the Compat Status tab supporting both file selection (`<input type="file">`) and pasted text, with a preview step before installation.
+  - Added one-click local export buttons for `plugins.md` and structured `plugins.json` (`GET /api/plugin-guard/export?format=md|json`).
+- **Fault-tolerant multi-format manifest parser (`parsePluginsManifest`).**
+  - Parses generated or hand-written Markdown lists (`-`, `*`, `+`, numbered, task lists, bare lines, separators `—` / `——` / `|` / `->` / `=>` / `--` / whitespace before URLs), plain text, and structured JSON (`plugins.json` or JSON arrays).
+  - Strictly validates package names and install specs; unrecognized lines are reported with 1-based line numbers and reasons instead of being silently dropped or passed to pnpm.
+  - Upgraded `POST /api/plugin-guard/github/pull` to use the same parser and report unrecognized lines, and added server-side entry validation on `POST /api/plugin-guard/github/restore`.
+- New host routes: `POST /api/plugin-guard/import/preview` and `GET /api/plugin-guard/export`.
+
 ## 0.2.3 — 2026-12-29
 
 - **Support unpacked `resources/app` DSH Desktop installations.** When DeepSeek Harness runs from an
