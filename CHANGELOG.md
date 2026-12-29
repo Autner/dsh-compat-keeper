@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.1 — 2026-12-30
+
+- Added a collapsible **Format guide** (`📖 格式说明`) toggle inside the **Import local manifest** panel so users can view supported `.md` / `.json` / `.txt` syntax directly in DSH.
+- Added bilingual **Manifest format** documentation to `README.md`.
+
 ## 0.3.0 — 2026-12-30
 
 - **Local manifest import and export (`.md` / `.json` / `.txt`).**
