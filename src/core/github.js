@@ -18,7 +18,7 @@ function ghHeaders(token) {
     Authorization: `Bearer ${token}`,
     Accept: 'application/vnd.github+json',
     'X-GitHub-Api-Version': '2022-11-28',
-    'User-Agent': 'dsh-plugin-guard',
+    'User-Agent': 'dsh-compat-keeper',
     'Content-Type': 'application/json',
   }
 }
@@ -58,7 +58,7 @@ export async function startGithubDeviceFlow(clientId = DEFAULT_GITHUB_OAUTH_CLIE
   if (!cid) throw new Error('缺少 GitHub OAuth Client ID')
   const r = await ghJson('https://github.com/login/device/code', {
     method: 'POST',
-    headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'User-Agent': 'dsh-plugin-guard' },
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'User-Agent': 'dsh-compat-keeper' },
     body: JSON.stringify({ client_id: cid, scope: 'repo' }),
   })
   if (!r.ok || !r.data?.device_code || !r.data?.user_code) {
@@ -81,7 +81,7 @@ export async function pollGithubDeviceFlow(clientId, deviceCode) {
   const cid = String(clientId || DEFAULT_GITHUB_OAUTH_CLIENT_ID).trim()
   const r = await ghJson('https://github.com/login/oauth/access_token', {
     method: 'POST',
-    headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'User-Agent': 'dsh-plugin-guard' },
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'User-Agent': 'dsh-compat-keeper' },
     body: JSON.stringify({
       client_id: cid,
       device_code: String(deviceCode || '').trim(),
@@ -149,7 +149,7 @@ export async function ensurePrivatePluginsRepo(token, owner, repoName = DEFAULT_
       name: repoName,
       private: true,
       auto_init: true,
-      description: 'My private DeepSeek Harness plugins.md sync repository (managed by dsh-plugin-guard)',
+      description: 'My private DeepSeek Harness plugins.md sync repository (managed by dsh-compat-keeper)',
     }),
   })
   if (!created.ok) {

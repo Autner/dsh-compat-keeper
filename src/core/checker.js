@@ -14,7 +14,7 @@ import {
   writeJsonAtomic,
 } from './storage.js'
 
-const SELF_PKG_NAMES = new Set(['@autner/dsh-plugin-guard', 'dsh-plugin-guard'])
+const SELF_PKG_NAMES = new Set(['@autner/dsh-compat-keeper', 'dsh-compat-keeper', '@autner/dsh-plugin-guard', 'dsh-plugin-guard'])
 const isSelfPkg = name => SELF_PKG_NAMES.has(name)
 
 function safeGetService(ctx, name) {
@@ -235,7 +235,7 @@ export function generatePluginsMarkdown(pkgManifest, quarantineMap = {}) {
   const lines = [
     '# DeepSeek Harness 插件清单 (plugins.md)',
     '',
-    '> 由 `dsh-plugin-guard` 自动维护 · 不含任何本机路径 · 换新电脑后可在「兼容状态」页一键恢复',
+    '> 由 `dsh-compat-keeper` 自动维护 · 不含任何本机路径 · 换新电脑后可在「兼容状态」页一键恢复',
     '',
   ]
 
@@ -428,7 +428,7 @@ export function generatePluginsJson(pkgManifest, quarantineMap = {}) {
   })
 
   return {
-    format: 'dsh-plugin-guard-manifest',
+    format: 'dsh-compat-keeper-manifest',
     version: 1,
     generatedAt: new Date().toISOString(),
     plugins,

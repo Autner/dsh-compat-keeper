@@ -187,7 +187,7 @@ function safeGet(ctx, name) {
 export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
   const connection = safeGet(ctx, 'connection')
   if (!connection?.fetch?.register) {
-    logger?.warn?.('[dsh-plugin-guard] connection.fetch.register 不可用')
+    logger?.warn?.('[dsh-compat-keeper] connection.fetch.register 不可用')
     return () => {}
   }
 
@@ -754,7 +754,7 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
       const dispose = connection.fetch.register(guardedRoute)
       if (typeof dispose === 'function') disposers.push(dispose)
     } catch (err) {
-      logger?.warn?.(`[dsh-plugin-guard] 注册路由 ${r.path} 失败:`, err)
+      logger?.warn?.(`[dsh-compat-keeper] 注册路由 ${r.path} 失败:`, err)
     }
   }
   return () => {

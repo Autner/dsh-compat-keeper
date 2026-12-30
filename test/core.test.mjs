@@ -762,6 +762,7 @@ test('parsePluginsManifest handles Markdown variants, plain text, JSON, round-tr
     'dsh-free-search github:owner/dsh-free-search',
     'github:owner/solo-repo-plugin',
     '[dsh-linked](https://example.com/linked.tgz)',
+    '- @autner/dsh-compat-keeper',
     '- @autner/dsh-plugin-guard',
     '- @deepseek-ai/dsh-base',
     '- (无)',
@@ -786,9 +787,9 @@ test('parsePluginsManifest handles Markdown variants, plain text, JSON, round-tr
     { name: 'dsh-linked', spec: 'https://example.com/linked.tgz' },
   ])
   assert.equal(parsedMd.invalidLines.length, 3)
-  assert.equal(parsedMd.invalidLines[0].line, 17)
-  assert.equal(parsedMd.invalidLines[1].line, 18)
-  assert.equal(parsedMd.invalidLines[2].line, 19)
+  assert.equal(parsedMd.invalidLines[0].line, 18)
+  assert.equal(parsedMd.invalidLines[1].line, 19)
+  assert.equal(parsedMd.invalidLines[2].line, 20)
 
   // Backward-compatible parsePluginsMarkdown returns items
   assert.equal(parsePluginsMarkdown(md).length, parsedMd.items.length)
@@ -802,16 +803,16 @@ test('parsePluginsManifest handles Markdown variants, plain text, JSON, round-tr
 
   // 3. Structured plugins.json generation & round-trip
   const pkgManifest = {
-    dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@autner/dsh-plugin-guard', 'dshmarket', 'dsh-purge-changer'] } },
+    dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@autner/dsh-compat-keeper', 'dshmarket', 'dsh-purge-changer'] } },
     dependencies: {
-      '@autner/dsh-plugin-guard': '0.3.0',
+      '@autner/dsh-compat-keeper': '0.4.0',
       dshmarket: '^1.0.0',
       'dsh-purge-changer': 'github:LZ-jun/dsh-purge-changer#054e78bf',
       'dsh-paused': '^0.1.0',
     },
   }
   const exported = generatePluginsJson(pkgManifest, { 'dsh-paused': { kind: 'manual' } })
-  assert.equal(exported.format, 'dsh-plugin-guard-manifest')
+  assert.equal(exported.format, 'dsh-compat-keeper-manifest')
   assert.equal(exported.version, 1)
   assert.equal(exported.plugins.length, 3)
   assert.equal(exported.plugins.some(p => p.name === 'dsh-paused' && p.paused === true), true)

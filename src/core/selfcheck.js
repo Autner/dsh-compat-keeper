@@ -106,13 +106,13 @@ export function buildSelfCheckBrief({ runtimeVersion, checks }) {
     .join('\n')
 
   return [
-    '# dsh-plugin-guard 自检失败诊断（请帮我适配新版 DSH 并更新插件）',
+    '# dsh-compat-keeper 自检失败诊断（请帮我适配新版 DSH 并更新插件）',
     `- 当前检测到的 DSH 版本：${runtimeVersion || '未知'}`,
     `- Node 版本：${process.version} (${process.platform}/${process.arch})`,
     '- 失败的自检项：',
     failedLines || '- (未知异常)',
     '- 已执行的安全措施：本插件已主动停用全部自动修改（未写入 compatibility.json / package.json）。',
-    '- 插件仓库：https://github.com/Autner/dsh-plugin-guard',
-    '- 请求：请根据上述失败项帮我修复 dsh-plugin-guard 适配当前版本 DSH。',
+    '- 插件仓库：https://github.com/Autner/dsh-compat-keeper',
+    '- 请求：请根据上述失败项帮我修复 dsh-compat-keeper 适配当前版本 DSH。',
   ].join('\n')
 }

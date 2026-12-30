@@ -1,5 +1,5 @@
 /**
- * dsh-plugin-guard 客户端 UI 模块（零构建、零外部依赖）
+ * dsh-compat-keeper 客户端 UI 模块（零构建、零外部依赖）
  *
  * 挂载 4 个官方扩展位：
  *   1. plugins.tab             -> 「插件」页顶部「🛡 兼容状态」总览页（三色列表 + 应用修复 + GitHub 私有库推送 + 即时安装指定新版）
@@ -8,15 +8,16 @@
  *   4. shell.overlay           -> 顶部提醒横幅（自检失败红条 / 升级续签后「立即重启」提示 / 黑匣子运行报错预警）
  */
 window.__ModuleLoader__.load({
-  id: '@autner/dsh-plugin-guard',
+  id: '@autner/dsh-compat-keeper',
   factory(require) {
     const React = require('react')
     const h = React.createElement
     const { useState, useEffect, useCallback, useRef } = React
 
     const API = '/api/plugin-guard'
-    const TAB_ID = 'dsh-plugin-guard'
-    const STYLE_ID = 'dsh-plugin-guard-styles'
+    const REPO_URL = 'https://github.com/Autner/dsh-compat-keeper'
+    const TAB_ID = 'dsh-compat-keeper'
+    const STYLE_ID = 'dsh-compat-keeper-styles'
 
     // ===== 轻量样式注入（自适应浅色/深色主题） =====
     function ensureStyles() {
@@ -43,6 +44,8 @@ window.__ModuleLoader__.load({
         .dpg-btn.primary:hover{background:#1d4ed8}
         .dpg-btn.danger{background:rgba(239,68,68,.14);border-color:rgba(239,68,68,.45);color:#dc2626;font-weight:600}
         .dpg-btn.amber{background:rgba(245,158,11,.14);border-color:rgba(245,158,11,.45);color:#b45309;font-weight:600}
+        .dpg-btn.star{border-color:rgba(245,158,11,.4);background:rgba(245,158,11,.07);color:inherit}
+        .dpg-btn.star:hover{background:rgba(245,158,11,.16);border-color:rgba(245,158,11,.65)}
         .dpg-btn.sm{padding:3px 9px;font-size:11.5px;border-radius:6px}
         .dpg-split{display:inline-flex;align-items:stretch}
         .dpg-split .dpg-btn:first-child{border-top-right-radius:0;border-bottom-right-radius:0;border-right:none}
@@ -284,7 +287,7 @@ window.__ModuleLoader__.load({
           h('button', {
             className: 'dpg-btn danger sm',
             onClick: async () => {
-              await copyToClipboard(state.selfCheck?.brief || 'dsh-plugin-guard 自检失败')
+              await copyToClipboard(state.selfCheck?.brief || 'dsh-compat-keeper 自检失败')
               setCopied(true)
               setTimeout(() => setCopied(false), 2000)
             },
@@ -896,8 +899,8 @@ window.__ModuleLoader__.load({
           h('div', { className: 'dpg-row' },
             h('div', null,
               h('strong', null, scOk
-                ? `✅ 插件守护自检正常（DSH ${state.lastDshVersion || '未知'} · 无版本限制）`
-                : '🚨 插件守护自检失败（已锁定全部配置写入）'
+                ? `✅ 兼容管家自检正常（DSH ${state.lastDshVersion || '未知'} · 无版本限制）`
+                : '🚨 兼容管家自检失败（已锁定全部配置写入）'
               ),
               h('div', { style: { fontSize: '12px', opacity: 0.85, marginTop: '3px' } },
                 scOk
@@ -932,7 +935,12 @@ window.__ModuleLoader__.load({
                 onChange: handleToggleAutoFix,
               }),
               '启动时自动应用修复（开启后启动体检会自动写入 compatibility.json / package.json；默认关闭）'
-            )
+            ),
+            h('button', {
+              className: 'dpg-btn star sm',
+              title: '在浏览器打开 GitHub 仓库主页（Autner/dsh-compat-keeper）',
+              onClick: () => handleOpenGithubUrl(REPO_URL),
+            }, '★ 觉得好用？点个 Star')
           )
         ),
 
@@ -1085,7 +1093,7 @@ window.__ModuleLoader__.load({
                   }),
                   h('button', {
                     className: 'dpg-btn sm',
-                    onClick: () => handleOpenGithubUrl('https://github.com/settings/tokens/new?scopes=repo&description=dsh-plugin-guard'),
+                    onClick: () => handleOpenGithubUrl('https://github.com/settings/tokens/new?scopes=repo&description=dsh-compat-keeper'),
                   }, '去 GitHub 网页生成 Token ↗')
                 ),
                 h('div', { className: 'dpg-actions' },
@@ -1467,7 +1475,7 @@ window.__ModuleLoader__.load({
         const m = str.match(/node_modules[/\\](@[^/\\]+[/\\][^/\\]+|[^/\\]+)/)
         if (!m) return
         const pkg = m[1].replace('\\', '/')
-        if (pkg === '@autner/dsh-plugin-guard' || pkg === 'dsh-plugin-guard' || pkg.startsWith('@deepseek-ai/')) return
+        if (pkg === '@autner/dsh-compat-keeper' || pkg === 'dsh-compat-keeper' || pkg === '@autner/dsh-plugin-guard' || pkg === 'dsh-plugin-guard' || pkg.startsWith('@deepseek-ai/')) return
         void apiCall('POST', '/report-error', { id: pkg, message: str.slice(0, 240) })
           .then(() => refreshState())
           .catch(() => {})
@@ -1491,7 +1499,7 @@ window.__ModuleLoader__.load({
         // 宿主启动 10 秒后会执行运行态复检（检测等待依赖/启动异常），客户端 11.5 秒自动拉取一次最新结果
         const settleTimer = setTimeout(() => { void refreshState() }, 11500)
         if (typeof ctx?.effect === 'function') {
-          ctx.effect(() => () => clearTimeout(settleTimer), 'dsh-plugin-guard settle refresh')
+          ctx.effect(() => () => clearTimeout(settleTimer), 'dsh-compat-keeper settle refresh')
         }
 
         const mountSlots = slots => {

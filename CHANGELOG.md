@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0 — 2026-12-30
+
+- **Renamed to `dsh-compat-keeper` (`@autner/dsh-compat-keeper`)** to distinguish this compatibility & version-management plugin from security-audit `dsh-plugin-guard` plugins in the ecosystem.
+  - Preserves the existing local state directory (`~/.dsh/plugin-guard/`), backup suffix (`.bak-plugin-guard`), and internal `/api/plugin-guard/*` routes so existing users upgrading from `@autner/dsh-plugin-guard` keep all local state, settings, rollback records, and GitHub sync config seamlessly.
+  - Manifest parser continues to accept both `dsh-compat-keeper-manifest` and legacy `dsh-plugin-guard-manifest` JSON exports and skips both old and new package names automatically.
+- Added a subtle, non-intrusive **`★ 觉得好用？点个 Star`** button in the Compat Status header bar that opens the GitHub repository in the system browser (link-only; never touches any GitHub token).
+
 ## 0.3.1 — 2026-12-30
 
 - Added a collapsible **Format guide** (`📖 格式说明`) toggle inside the **Import local manifest** panel so users can view supported `.md` / `.json` / `.txt` syntax directly in DSH.

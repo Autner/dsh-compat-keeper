@@ -220,7 +220,7 @@ export async function checkCrossVersionUpdates({
       try {
         const url = `https://registry.npmjs.org/${encodeURIComponent(p.id)}/latest`
         const res = await fetchImpl(url, {
-          headers: { Accept: 'application/json', 'User-Agent': 'dsh-plugin-guard' },
+          headers: { Accept: 'application/json', 'User-Agent': 'dsh-compat-keeper' },
           signal: AbortSignal.timeout(8000),
         })
         if (!res.ok) continue

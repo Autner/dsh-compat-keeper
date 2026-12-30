@@ -1,12 +1,12 @@
 <p align="center">
-  <img src="./assets/logo.svg" alt="DSH Plugin Guard" width="120" height="120" />
+  <img src="./assets/logo.svg" alt="DSH Compat Keeper" width="120" height="120" />
 </p>
 
-<h1 align="center">dsh-plugin-guard</h1>
+<h1 align="center">dsh-compat-keeper</h1>
 
 <p align="center">
-  <strong>A compatibility guard for DeepSeek Harness plugins — read-only by default.</strong><br/>
-  Audit installed plugins against the running DeepSeek Harness, apply version exemptions only when you ask, pause / resume plugins, update across versions with rollback, and optionally back up your plugin list to a private GitHub repository.
+  <strong>A compatibility keeper for DeepSeek Harness plugins — read-only by default.</strong><br/>
+  Audit installed plugins against the running DeepSeek Harness, apply version exemptions only when you ask, pause / resume plugins, update across versions with rollback, import / export local manifests, and optionally back up your plugin list to a private GitHub repository.
 </p>
 
 <p align="center">
@@ -17,7 +17,7 @@
 
 ## English
 
-`@autner/dsh-plugin-guard` is a DeepSeek Harness (DSH) desktop plugin. It adds a **Compat Status** tab to the Plugins page and shows a small status dot next to each installed plugin. It does not ship any dependency and does not modify DSH configuration files on its own.
+`@autner/dsh-compat-keeper` (formerly `@autner/dsh-plugin-guard`) is a DeepSeek Harness (DSH) desktop plugin. It adds a **Compat Status** tab to the Plugins page and shows a small status dot next to each installed plugin. It does not ship any dependency and does not modify DSH configuration files on its own.
 
 ### What it does
 
@@ -56,9 +56,9 @@ Both **Import local manifest** and **Pull from GitHub** use the same parser (`pa
     - dsh-purge-community | https://example.com/dsh-purge-community.tgz
     dsh-purge-changer github:LZ-jun/dsh-purge-changer
     ```
-  - **Ignored automatically**: blank lines, headings (`#`), blockquotes (`>`), horizontal rules (`---`), code fences, HTML comments, table dividers, `(无)` / `none`, trailing italic notes like `*(本机当前已暂停)*`, inline `# ...` / `// ...` comments after whitespace, `@autner/dsh-plugin-guard` itself, `@deepseek-ai/*` built-ins, and duplicates.
+  - **Ignored automatically**: blank lines, headings (`#`), blockquotes (`>`), horizontal rules (`---`), code fences, HTML comments, table dividers, `(无)` / `none`, trailing italic notes like `*(本机当前已暂停)*`, inline `# ...` / `// ...` comments after whitespace, `@autner/dsh-compat-keeper` itself, `@deepseek-ai/*` built-ins, and duplicates.
 - **JSON (`.json`)** — accepts any of three shapes:
-  - Exported manifest object: `{ "format": "dsh-plugin-guard-manifest", "version": 1, "plugins": [{ "name": "dshmarket", "spec": "dshmarket" }] }`
+  - Exported manifest object: `{ "format": "dsh-compat-keeper-manifest", "version": 1, "plugins": [{ "name": "dshmarket", "spec": "dshmarket" }] }` (legacy `dsh-plugin-guard-manifest` exports are also accepted)
   - String array: `["dshmarket", "@biliye/dsh-voice-call", "dsh-ops@0.5.11"]`
   - Object array: `[{ "name": "dsh-purge-changer", "spec": "github:LZ-jun/dsh-purge-changer" }]` (`spec` defaults to `name` when omitted)
 - **Validation**: package names must be valid npm names (no spaces, non-ASCII characters, or leading `-`). External specs only allow `github:`, `https://`, or `git+https://`, and a bare `https://...` URL must include an explicit package name. Unrecognized lines are listed with line numbers and reasons during preview and skipped.
@@ -75,16 +75,16 @@ Both **Import local manifest** and **Pull from GitHub** use the same parser (`pa
 In DeepSeek Harness open **Plugins → Add plugin** and enter the package name:
 
 ```text
-@autner/dsh-plugin-guard
+@autner/dsh-compat-keeper
 ```
 
 or install from GitHub:
 
 ```text
-github:Autner/dsh-plugin-guard
+github:Autner/dsh-compat-keeper
 ```
 
-Restart DeepSeek Harness, then open **Plugins → Compat Status** (兼容状态). If a version was published less than 24 hours ago and pnpm picks an older one, pin the exact version with `@autner/dsh-plugin-guard@x.y.z`.
+Restart DeepSeek Harness, then open **Plugins → Compat Status** (兼容状态). If a version was published less than 24 hours ago and pnpm picks an older one, pin the exact version with `@autner/dsh-compat-keeper@x.y.z`.
 
 ### What it reads and writes
 
@@ -121,7 +121,7 @@ On macOS / Linux the restart helper only runs an inline `/bin/sh -c` script with
 
 ### Uninstall and rollback
 
-- Remove `@autner/dsh-plugin-guard` through DSH's plugin manager and restart.
+- Remove `@autner/dsh-compat-keeper` through DSH's plugin manager and restart.
 - To undo earlier applied fixes, restore `compatibility.json.bak-plugin-guard`, `package.json.bak-plugin-guard` or `pnpm-workspace.yaml.bak-plugin-guard` in the profile directory (remove the plugin entries from `dsh.profile.bundles` first if needed).
 - Delete `~/.dsh/plugin-guard/` to remove all state, settings and any stored GitHub token.
 - Uninstalling the plugin does not revert exemptions it already wrote into `compatibility.json`; edit or delete that file if you want a pristine state.
@@ -142,7 +142,7 @@ Tests run with `node --test`; the ones that need a locally installed DeepSeek Ha
 
 ## 中文
 
-`@autner/dsh-plugin-guard` 是一个 DeepSeek Harness（DSH）桌面端插件，在「插件」页新增「🛡 兼容状态」总览页，并在插件列表每一行右侧显示状态圆点。插件本身**零运行时依赖**，**默认只读体检，不主动改写 DSH 配置**。
+`@autner/dsh-compat-keeper`（原名 `@autner/dsh-plugin-guard`）是一个 DeepSeek Harness（DSH）桌面端插件，在「插件」页新增「🛡 兼容状态」总览页，并在插件列表每一行右侧显示状态圆点。插件本身**零运行时依赖**，**默认只读体检，不主动改写 DSH 配置**。
 
 ### 它能做什么
 
@@ -181,9 +181,9 @@ Tests run with `node --test`; the ones that need a locally installed DeepSeek Ha
     - dsh-purge-community | https://example.com/dsh-purge-community.tgz
     dsh-purge-changer github:LZ-jun/dsh-purge-changer
     ```
-  - **自动忽略的内容**：空行、标题（`#`）、引用（`>`）、分割线（`---`）、代码块围栏、HTML 注释、表格分隔线、`(无)` / `none`、行尾 `*(...)*` 备注、空格后的 `# ...` / `// ...` 注释、本插件自身（`@autner/dsh-plugin-guard`）、官方内置包（`@deepseek-ai/*`）以及重复条目。
+  - **自动忽略的内容**：空行、标题（`#`）、引用（`>`）、分割线（`---`）、代码块围栏、HTML 注释、表格分隔线、`(无)` / `none`、行尾 `*(...)*` 备注、空格后的 `# ...` / `// ...` 注释、本插件自身（`@autner/dsh-compat-keeper`）、官方内置包（`@deepseek-ai/*`）以及重复条目。
 - **JSON（`.json`）**，支持三种结构：
-  - 插件导出对象：`{ "format": "dsh-plugin-guard-manifest", "version": 1, "plugins": [{ "name": "dshmarket", "spec": "dshmarket" }] }`
+  - 插件导出对象：`{ "format": "dsh-compat-keeper-manifest", "version": 1, "plugins": [{ "name": "dshmarket", "spec": "dshmarket" }] }`（同时兼容旧版 `dsh-plugin-guard-manifest` 导出文件）
   - 字符串数组：`["dshmarket", "@biliye/dsh-voice-call", "dsh-ops@0.5.11"]`
   - 对象数组：`[{ "name": "dsh-purge-changer", "spec": "github:LZ-jun/dsh-purge-changer" }]`（`spec` 可省略，默认同 `name`）
 - **校验规则**：包名需符合 npm 规范（不含空格、中文，不以 `-` 开头）；外部来源仅接受 `github:`、`https://`、`git+https://`，裸 `https://...` 链接必须配包名（`包名 — https://...`）。无法识别的行会在预览阶段按行号标出原因并跳过，不会静默忽略或盲目安装。
@@ -200,16 +200,16 @@ Tests run with `node --test`; the ones that need a locally installed DeepSeek Ha
 在 DeepSeek Harness 中打开 **插件 → 添加插件**，输入包名（推荐）：
 
 ```text
-@autner/dsh-plugin-guard
+@autner/dsh-compat-keeper
 ```
 
 或从 GitHub 安装：
 
 ```text
-github:Autner/dsh-plugin-guard
+github:Autner/dsh-compat-keeper
 ```
 
-重启 DeepSeek Harness，进入 **插件 → 兼容状态**。若刚发布的版本被 pnpm 解析为旧版本，可指定精确版本 `@autner/dsh-plugin-guard@x.y.z`。
+重启 DeepSeek Harness，进入 **插件 → 兼容状态**。若刚发布的版本被 pnpm 解析为旧版本，可指定精确版本 `@autner/dsh-compat-keeper@x.y.z`。
 
 ### 读什么、写什么
 
@@ -246,7 +246,7 @@ macOS / Linux 的重启辅助仅执行一段等价的内联 `/bin/sh -c`（结�
 
 ### 卸载与还原
 
-- 通过 DSH 插件管理卸载 `@autner/dsh-plugin-guard` 并重启。
+- 通过 DSH 插件管理卸载 `@autner/dsh-compat-keeper` 并重启。
 - 如需撤销已应用的修复：还原 profile 目录中的 `compatibility.json.bak-plugin-guard`、`package.json.bak-plugin-guard`、`pnpm-workspace.yaml.bak-plugin-guard`（必要时先清理 `dsh.profile.bundles` 中的插件条目）。
 - 删除 `~/.dsh/plugin-guard/` 可清除全部状态、设置与已保存的 GitHub 令牌。
 - 卸载插件不会自动撤销此前写入 `compatibility.json` 的豁免条目；如需完全干净，请手动编辑或删除该文件。
