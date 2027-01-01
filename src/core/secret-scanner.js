@@ -86,7 +86,7 @@ const HIGH_SIGNAL_PATTERNS = [
 const SAFE_REFERENCE_RE = /^(?:\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|<[^>]{1,40}>|your[_-].*|example[_-].*|placeholder.*|\/[\w.-]+\/[^\s]*|~\/.*|https?:\/\/[^\s?]*)$/i
 
 // 检查显式写死的明文凭据键值（排除 apiKeyEnv / tokenEnv 等引用字段）
-const INLINE_SECRET_RE = /(?:^|[\s,{])(?:"|')?([A-Za-z0-9_-]*(?:api[_-]?key|access[_-]?key|secret|token|password|passwd|credential)[A-Za-z0-9_-]*)(?:"|')?\s*[:=]\s*(?:"([^"]{10,})"|'([^']{10,})'|([^\s,}#]{12,}))/i
+const INLINE_SECRET_RE = /(?:^|[\s,{])(?:"|')?([A-Za-z0-9_-]*(?:api[_-]?key|access[_-]?key|secret|token|password|passwd|credential)[A-Za-z0-9_-]*)(?:"|')?\s*[:=]\s*(?:"([^"]{10,})"|'([^']{10,})'|([^\s,}#\[{(][^\s,}#]{11,}))/i
 const ENV_REF_KEY_RE = /(?:env|envvar|envname|header|field|label|hint|prompt|desc|description|message)$/i
 
 export function maskSecretExcerpt(raw) {
