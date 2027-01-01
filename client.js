@@ -1513,7 +1513,7 @@ pullPreview.deferredPatchBlocks?.length?h('div',{className:'dpg-card amber',key:
                   pullPreview.hasDeferredModels?h('label',{key:'only-models'},
                     h('input',{type:'checkbox',checked:modelsOnly,onChange:e=>setModelsOnly(e.target.checked)}),
                     '仅补回本地模型：只处理当前方案的模型接口、开关与所选模型目录文件；不安装运行程序和模型本体。'):null,
-                  h('div',{key:'sync-tip'},'保留本机＝不改此项，不上传。使用云端＝先留底再采用备份。自定义目录须另选目标；以后再装本地模型可先不选模型目录，之后重新预览同一存档，选目录并勾选所需文件的「采用云端存档」。'),
+                  h('div',{key:'sync-tip'},'保留本机＝本次不改本机此项；明确选「保留本机」后，下次推送以本机为准，未选择的项目下次推送前需要重新核对。使用云端＝先留底再采用备份。自定义目录须另选目标；以后再装本地模型可先不选模型目录，之后重新预览同一存档，选目录并勾选所需文件的「采用云端存档」。'),
                   (pullPreview.patchConflicts.length + pullPreview.fileChoices.length) > 0
                     ? h('div', { key: 'p-cf', className: 'dpg-card amber', style: { marginBottom: 0, display: 'flex', flexDirection: 'column', gap: '8px' } },
                         h('strong', { style: { fontSize: '12px' } }, '请确认冲突和可选文件（默认保留本机）：'),

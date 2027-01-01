@@ -848,6 +848,7 @@ export function writeRestoredSnapshotFiles({
   customPathMap = {},
   includePluginData = true,
   homeDir = os.homedir(),
+  builtinPackages = null,
 }) {
   const cfg = normalizeSnapshotConfig(snapshotConfig)
   const plan=planSnapshotRestore({dshHome,profileDir,guardDir,snapshotConfig,baseline,remoteManifest,remoteFilesMap,homeDir})
@@ -880,6 +881,8 @@ export function writeRestoredSnapshotFiles({
   const written = []
   const skippedUnsafe = []
   const deferredPatchBlocks = {}
+  const integrated = new Set()
+  const explicitChoices = { ...conflictResolutions }
 
   // 先检查所有目标自定义路径的安全性（先规划后执行，拒绝 symlink/junction 逃逸）
   const activeExtraMap = Object.create(null)
@@ -905,12 +908,11 @@ export function writeRestoredSnapshotFiles({
       delete remotePkg.dependencies[n]
       deferredDependencies.push(n)
     }
-    if (Array.isArray(remotePkg.dsh?.profile?.bundles)) remotePkg.dsh.profile.bundles = remotePkg.dsh.profile.bundles.filter(n => !deferredDependencies.includes(n))
     const localPkgPath = path.join(profileDir, 'package.json')
     const localPkg = readJsonSafe(localPkgPath, {}) || {}
     const mergedPkg = mergeProfilePackageJson(localPkg, remotePkg, {
       pausedPlugins: remoteManifest?.pausedPlugins || [],
-      remoteBundleOrder: (remoteManifest?.bundleOrder || remotePkg?.dsh?.profile?.bundles || []).filter(n => !deferredDependencies.includes(n)),
+      remoteBundleOrder: remoteManifest?.bundleOrder || remotePkg?.dsh?.profile?.bundles || [],
     })
     const provided=localPkg.dependencies||{}
     for(const n of Object.keys(mergedPkg.dependencies||{})){
@@ -919,8 +921,10 @@ export function writeRestoredSnapshotFiles({
     }
     const active=localPkg.dsh?.profile?.bundles||[]
     // 官方 Bundle 随 DSH 本体提供，旧电脑启用过的（如语音输入、朗读）在新电脑也要恢复
-    mergedPkg.dsh.profile.bundles=mergedPkg.dsh.profile.bundles.filter(n=>n.startsWith('@deepseek-ai/')||active.includes(n)||Object.hasOwn(provided,n))
+    // 只启用本机 DSH 确实自带的官方 Bundle；未知版本的官方包保持原状
+    mergedPkg.dsh.profile.bundles=mergedPkg.dsh.profile.bundles.filter(n=>active.includes(n)||(n.startsWith('@deepseek-ai/')?Boolean(builtinPackages?.has(n)):Object.hasOwn(provided,n)))
     stage(localPkgPath,JSON.stringify(mergedPkg,null,2)+'\n')
+    integrated.add('snapshot/profile/package.json')
     written.push('profile/package.json')
   }
 
@@ -933,7 +937,8 @@ export function writeRestoredSnapshotFiles({
     const localPatchRaw = fs.existsSync(localPatchPath) ? fs.readFileSync(localPatchPath, 'utf8') : ''
     const replacements = buildPathReplacements({ homeDir, dshHome, extraPaths: cfg.extraPaths })
     const localPatchPortable = encodePortableText(separateTun(localPatchRaw).clean, replacements)
-    const remoteSplit = splitUnmapped(separateTun(remotePatchPortable).clean, activeExtraMap)
+    // 与预览同一口径：本机已配置的自定义目录视为已映射，只有本机确实没有的目录才暂缓
+    const remoteSplit = splitUnmapped(separateTun(remotePatchPortable).clean, {...Object.fromEntries(cfg.extraPaths.map(r=>[r.id,r.rootPath])),...activeExtraMap})
     for (const d of remoteSplit.deferred) deferredPatchBlocks[d.key] = d.text
     const merged = mergeCordisPatchYml(
       baseline?.cordisPatchBase ? separateTun(baseline.cordisPatchBase).clean : null,
@@ -944,6 +949,7 @@ export function writeRestoredSnapshotFiles({
     // 新的三方基线 = 本次对齐过的云端版本（去掉本机暂缓的块），之后本机的改动才会被正确识别为「本机新改」
     finalPatchPortableForBase = remoteSplit.text
     mergedPatchKeys = new Set(parseCordisPatchBlocks(merged.content).rows.map(r => r.key))
+    if (!merged.conflicts.some(c => c.chosen === null)) integrated.add(patchKey)
     const decodedPatch = decodePortableText(merged.content, { homeDir, dshHome, extraPathMap: {...Object.fromEntries(cfg.extraPaths.map(r=>[r.id,r.rootPath])),...activeExtraMap} })
     if(!/\{\{EXTRA:/.test(decodedPatch)){
       const lt=separateTun(localPatchRaw)
@@ -957,6 +963,7 @@ export function writeRestoredSnapshotFiles({
     const content = remoteFilesMap[`snapshot/profile/${fname}`]
     if (typeof content !== 'string') continue
     stage(path.join(profileDir,fname),content)
+    integrated.add(`snapshot/profile/${fname}`)
     written.push(`profile/${fname}`)
   }
 
@@ -978,6 +985,7 @@ export function writeRestoredSnapshotFiles({
       skippedUnsafe.push({path:label,reason:'目标已有文件，需明确选择云端'});return
     }
     stage(targetAbs,content)
+    integrated.add(label)
     written.push(label)
   }
 
@@ -1071,13 +1079,12 @@ export function writeRestoredSnapshotFiles({
   const postSnap = collectLocalSnapshot({ dshHome, profileDir, guardDir, snapshotConfig: updatedConfig, homeDir })
   // 基线记录「本次已经核对过的云端版本」。选择保留本机或自动合并的文件，之后推送时被视为本机的新修改，
   // 而不是永远卡在「同一文件有未解决差异」。本机未映射、未恢复的模块不记入，避免以后无声覆盖。
+  // 只有本次真正写入、内容相同、或用户明确选择「保留本机」的文件才算已同步；
+  // 默认未选、暂缓或被跳过的文件保持旧基线，下次推送会要求先核对，不会把云端更新的版本无声覆盖。
   const nextBaseFiles = {...baseline?.files}
   for(const [p,c] of Object.entries(requestedFiles)){
     if(!p.startsWith('snapshot/')||p==='snapshot/manifest.json'||typeof c!=='string')continue
-    const rid=p.startsWith('snapshot/custom/')?p.split('/')[2]:null
-    if(rid&&!activeExtraMap[rid]&&!cfg.extraPaths.some(r=>r.id===rid))continue
-    if(p.startsWith('snapshot/plugin-data/')&&!includePluginData)continue
-    nextBaseFiles[p]=digestFileContent(p,c)
+    if(integrated.has(p)||decisions.get(p)==='same'||explicitChoices[p]==='local')nextBaseFiles[p]=digestFileContent(p,c)
   }
   if (baseline?.files && Array.isArray(remoteManifest?.includedModules)) {
     const prevPlanDiff = diffThreeWay({
@@ -1098,7 +1105,10 @@ export function writeRestoredSnapshotFiles({
     updatedAt: new Date().toISOString(),
     files: nextBaseFiles,
     cordisPatchBase: finalPatchPortableForBase ?? baseline?.cordisPatchBase ?? null,
-    deferredPatchBlocks: Object.fromEntries(Object.entries({ ...(baseline?.deferredPatchBlocks || {}), ...deferredPatchBlocks }).filter(([k]) => !mergedPatchKeys?.has(k))),
+    // 暂缓集合按本次存档重建：另一台电脑删掉的块不会被再次带回
+    deferredPatchBlocks: mergedPatchKeys
+      ? Object.fromEntries(Object.entries(deferredPatchBlocks).filter(([k]) => !mergedPatchKeys.has(k)))
+      : (baseline?.deferredPatchBlocks || {}),
   }
 
   return {

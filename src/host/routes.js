@@ -6,6 +6,7 @@ import { finishBackup, modelSubset } from '../core/snapshot.js'
 import { appendDeferredBlocks } from '../core/machine.js'
 import { digestFileContent } from '../core/sync-merge.js'
 import { checkRestoreSpecs, verifyInstalledSpec } from '../core/installer.js'
+import { inspectDshRuntime } from '../core/asar.js'
 const snapshotStamp=(snap,cfg)=>createHash('sha256').update(JSON.stringify([snap.digests,cfg,snap.manifest.installedVersions])).digest('hex')
 import fs from 'node:fs'
 import path from 'node:path'
@@ -1190,7 +1191,7 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
               // 步骤 3：精确还原 bundles 顺序/停用状态 + 块级合并 cordis.patch.yml + 技能与自定义目录
               snapshotRestoreJob.step = 3
               snapshotRestoreJob.stepLabel = '步骤 3/4：正在还原启停状态、配置与自定义目录…'
-              for(const c of plan.fileChoices)if(conflictResolutions[c.key]!=='remote')conflictResolutions[c.key]='local'
+              // 未选择的冲突不写入「保留本机」：恢复函数默认就保留本机，但只有用户明确选择的才算已核对
               const res = writeRestoredSnapshotFiles({
                 dshHome,
                 profileDir,
@@ -1202,6 +1203,7 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
                 conflictResolutions,
                 customPathMap,
                 includePluginData,
+                builtinPackages: (() => { try { const rt = inspectDshRuntime(); return rt.ok ? rt.builtinPackages : null } catch { return null } })(),
               })
               snapshotRestoreJob.writtenCount = res.written.length
               snapshotRestoreJob.skippedUnsafe = res.skippedUnsafe
