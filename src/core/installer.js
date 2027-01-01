@@ -191,6 +191,17 @@ export function getRestoreJobStatus() {
 }
 
 /**
+ * 仅安装缺失插件包到 node_modules + package.json dependencies（不改动 bundles 顺序，供快照恢复步骤 2 调用）
+ */
+export async function installPluginSpecOnly({ profileDir, item }) {
+  const spec = normalizeRestoreSpec(item)
+  if (!spec) throw new Error('无效的插件安装源')
+  const bundled = detectBundledPnpm()
+  await runPnpmAdd({ profileDir, spec, bundled })
+  return { name: item.name, spec }
+}
+
+/**
  * 检查已安装的 npm 第三方插件在 npm 官方源上是否有新版本（特别是新版声明仍低于当前 DSH、被官方更新器拦截的跨版更新）
  */
 export async function checkCrossVersionUpdates({

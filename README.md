@@ -31,7 +31,7 @@
 - **Cross-version update and rollback.** Queries npm for newer versions of installed plugins (including ones DSH's own updater blocks because of a declared version range), installs a chosen version, records the previous version, and lets you roll back with one click.
 - **Install a just-published exact version.** pnpm may resolve a version published less than 24 hours ago to an older one. The "Install exact version" panel adds `<pkg>@<exact version>` to `minimumReleaseAgeExclude` in the profile `pnpm-workspace.yaml` (with backup) and installs that exact version. This only runs when you click it.
 - **Local manifest import & export (`.md` / `.json` / `.txt`).** Export your installed plugins as `plugins.md` or structured `plugins.json` directly from the **Compat Status** tab. Import a local file or paste a hand-written list (Markdown bullets, numbered lists, bare package names, or JSON): the parser previews valid plugins, installed vs. missing counts, and flags unrecognized lines with line numbers before installing anything.
-- **Optional private GitHub sync of `plugins.md`.** Push the list of installed plugins to a private repository you own (default `<you>/dsh-my-plugins`; public repositories are refused). On another machine, pull the list and install the missing plugins. Authorization is either GitHub OAuth Device Flow (`scope=repo`, no client secret) or a pasted Personal Access Token.
+- **Optional private GitHub sync of `plugins.md`.** Push the list of installed plugins to a private repository you own (default `<you>/dsh-plugin-config`; public repositories are refused). On another machine, pull the list and install the missing plugins. Authorization is either GitHub OAuth Device Flow (`scope=repo`, no client secret) or a pasted Personal Access Token.
 - **Fail-closed self-check.** If the plugin cannot read `app.asar` or the profile manifest layout changed, it reports a red banner with a diagnostic brief and locks all configuration writes.
 - **Restart helper.** A button schedules a desktop restart on Windows, macOS and Linux so changes take effect without closing the app by hand.
 
@@ -156,7 +156,7 @@ Tests run with `node --test`; the ones that need a locally installed DeepSeek Ha
 - **跨版更新与回退**：向你确认后查询 npm 上已安装插件的新版本（包括被 DSH 官网更新器按版本范围拦住的更新），安装指定版本，记录旧版本，并可一键回退。
 - **即时安装指定精确版本**：若某个刚发布的版本被 pnpm 的 minimumReleaseAge 策略解析成旧版，可在面板中输入「包名@精确版本」，把它写入 profile `pnpm-workspace.yaml` 的 `minimumReleaseAgeExclude`（写前备份）并安装该精确版本。仅在你手动点击时执行。
 - **本地清单导入与导出（`.md` / `.json` / `.txt`）**：在「兼容状态」页可直接导出 `plugins.md` 或结构化的 `plugins.json`。也可以选择本机文件或直接粘贴手写清单（支持 Markdown 列表、编号列表、纯包名或 JSON）；导入前先解析预览已安装与缺失条目，并按行号标出无法识别的行，确认后再执行批量安装。
-- **可选的私有 GitHub 清单同步（`plugins.md`）**：把本机已启用插件清单推送到你 GitHub 账号下的私有仓库（默认 `<你>/dsh-my-plugins`，拒绝公开仓库）；换机后可拉取清单并安装缺失插件。授权方式为 GitHub 官方 OAuth Device Flow（`scope=repo`，无 Client Secret）或粘贴 Personal Access Token。
+- **可选的私有 GitHub 清单同步（`plugins.md`）**：把本机已启用插件清单推送到你 GitHub 账号下的私有仓库（默认 `<你>/dsh-plugin-config`，拒绝公开仓库）；换机后可拉取清单并安装缺失插件。授权方式为 GitHub 官方 OAuth Device Flow（`scope=repo`，无 Client Secret）或粘贴 Personal Access Token。
 - **Fail-Closed 自检**：若无法读取 `app.asar` 或 profile 清单结构变化，顶部亮红条并给出诊断简报，同时锁定全部配置写入。
 - **一键重启桌面端**：Windows / macOS / Linux 均支持，重启后配置生效。
 

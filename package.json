@@ -1,7 +1,7 @@
 {
   "name": "@autner/dsh-compat-keeper",
-  "version": "0.4.1",
-  "description": "DeepSeek Harness compatibility keeper: read-only-by-default compatibility audit, opt-in compatibility.json exemptions, manual pause/resume, cross-version update & rollback, local manifest import/export, and optional private GitHub plugins.md sync.",
+  "version": "0.5.0",
+  "description": "DeepSeek Harness compatibility keeper: read-only-by-default compatibility audit, opt-in compatibility.json exemptions, manual pause/resume, cross-version update & rollback, local manifest import/export, and zero-credential GitHub workspace snapshot sync.",
   "icon": "assets/logo.svg",
   "license": "MIT",
   "publishConfig": {
@@ -56,6 +56,6 @@
   },
   "homepage": "https://github.com/Autner/dsh-compat-keeper#readme",
   "scripts": {
-    "test": "node --test test/core.test.mjs"
+    "test": "node --test test/core.test.mjs test/snapshot.test.mjs"
   }
 }

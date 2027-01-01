@@ -1,14 +1,16 @@
 /**
- * GitHub 双模式授权与私有仓库（<owner>/dsh-my-plugins）同步 plugins.md
+ * GitHub 双模式授权与私有仓库（<owner>/dsh-plugin-config）同步
  *   - 浏览器授权：标准 GitHub OAuth Device Flow（仅 github.com 官方端点，scope=repo）
  *   - 粘贴授权令牌（PAT Token）
- * 零外部依赖：网络仅用 Node 内置 fetch，浏览器仅通过 openGithubUrlInBrowser 打开 https://github.com/ 链接。
- * 所有 GitHub 请求只发往 https://api.github.com 与 https://github.com。
+ *   - 零外部依赖：网络经内置 proxyFetch 自动穿透 Windows 系统代理 / HTTPS_PROXY
+ *   - 兼容原有单文件 plugins.md 推送/拉取，新增 Git Data API 单 Commit 原子环境快照同步与历史回滚
  */
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { proxyFetch } from './proxy-fetch.js'
 
 const GH_API = 'https://api.github.com'
-export const DEFAULT_PRIVATE_REPO = 'dsh-my-plugins'
+export const DEFAULT_PRIVATE_REPO = 'dsh-plugin-config'
 // 公开的 GitHub OAuth App Client ID（DSH Plugin Guard，仅用于无密钥 Device Flow 浏览器授权，不含任何 Secret）
 export const DEFAULT_GITHUB_OAUTH_CLIENT_ID = 'Ov23licJ9ibVWVnjBDBM'
 const TARGET_FILE_PATH = 'plugins.md'
@@ -23,12 +25,18 @@ function ghHeaders(token) {
   }
 }
 
-async function ghJson(url, options = {}) {
-  const res = await fetch(url, { ...options, signal: AbortSignal.timeout(20000) })
+async function ghJson(url, options = {}, { fetchImpl = fetch } = {}) {
+  const res = await proxyFetch(url, { ...options, signal: AbortSignal.timeout(25000) }, { fetchImpl })
   const text = await res.text()
   let data = null
   try { data = text ? JSON.parse(text) : null } catch { data = { message: text } }
   return { ok: res.ok, status: res.status, data }
+}
+
+function gitBlobSha1(contentStr) {
+  const buf = Buffer.from(String(contentStr ?? ''), 'utf8')
+  const header = Buffer.from(`blob ${buf.length}\0`, 'utf8')
+  return createHash('sha1').update(header).update(buf).digest('hex')
 }
 
 /**
@@ -53,14 +61,14 @@ export function openGithubUrlInBrowser(url) {
 /**
  * 跨平台零依赖浏览器授权：标准 GitHub OAuth Device Flow（无需安装 Git/GCM，Windows/macOS/Linux 通用）
  */
-export async function startGithubDeviceFlow(clientId = DEFAULT_GITHUB_OAUTH_CLIENT_ID, { autoOpen = false } = {}) {
+export async function startGithubDeviceFlow(clientId = DEFAULT_GITHUB_OAUTH_CLIENT_ID, { autoOpen = false, fetchImpl = fetch } = {}) {
   const cid = String(clientId || DEFAULT_GITHUB_OAUTH_CLIENT_ID).trim()
   if (!cid) throw new Error('缺少 GitHub OAuth Client ID')
   const r = await ghJson('https://github.com/login/device/code', {
     method: 'POST',
     headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'User-Agent': 'dsh-compat-keeper' },
     body: JSON.stringify({ client_id: cid, scope: 'repo' }),
-  })
+  }, { fetchImpl })
   if (!r.ok || !r.data?.device_code || !r.data?.user_code) {
     throw new Error(`发起 GitHub 浏览器授权失败：${r.data?.error_description || r.data?.error || `HTTP ${r.status}`}`)
   }
@@ -77,7 +85,7 @@ export async function startGithubDeviceFlow(clientId = DEFAULT_GITHUB_OAUTH_CLIE
   }
 }
 
-export async function pollGithubDeviceFlow(clientId, deviceCode) {
+export async function pollGithubDeviceFlow(clientId, deviceCode, { fetchImpl = fetch } = {}) {
   const cid = String(clientId || DEFAULT_GITHUB_OAUTH_CLIENT_ID).trim()
   const r = await ghJson('https://github.com/login/oauth/access_token', {
     method: 'POST',
@@ -87,7 +95,7 @@ export async function pollGithubDeviceFlow(clientId, deviceCode) {
       device_code: String(deviceCode || '').trim(),
       grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
     }),
-  })
+  }, { fetchImpl })
   if (r.data?.access_token) {
     return { status: 'authorized', token: r.data.access_token }
   }
@@ -104,10 +112,10 @@ export async function pollGithubDeviceFlow(clientId, deviceCode) {
 /**
  * 验证 GitHub Token 并返回登录用户信息
  */
-export async function verifyGithubToken(token) {
+export async function verifyGithubToken(token, { fetchImpl = fetch } = {}) {
   const cleaned = String(token || '').trim()
   if (!cleaned) throw new Error('Token 不能为空')
-  const r = await ghJson(`${GH_API}/user`, { headers: ghHeaders(cleaned) })
+  const r = await ghJson(`${GH_API}/user`, { headers: ghHeaders(cleaned) }, { fetchImpl })
   if (!r.ok || !r.data?.login) {
     throw new Error(`GitHub 授权验证失败 (HTTP ${r.status}): ${r.data?.message || '请检查 Token 是否有效'}`)
   }
@@ -119,22 +127,23 @@ export async function verifyGithubToken(token) {
 }
 
 /**
- * 检查或自动创建私有仓库 <owner>/dsh-my-plugins（强制 private: true）
+ * 检查或自动创建私有仓库 <owner>/dsh-plugin-config（强制 private: true）
  */
-export async function ensurePrivatePluginsRepo(token, owner, repoName = DEFAULT_PRIVATE_REPO) {
+export async function ensurePrivatePluginsRepo(token, owner, repoName = DEFAULT_PRIVATE_REPO, { fetchImpl = fetch } = {}) {
   const check = await ghJson(`${GH_API}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}`, {
     headers: ghHeaders(token),
-  })
+  }, { fetchImpl })
   if (check.ok) {
     if (!check.data.private) {
       throw new Error(
-        `仓库 ${owner}/${repoName} 已存在但目前为公开仓库（Public）！为防止泄露你的个人插件清单，已拒绝推送。请更换一个私有仓库名，或先在 GitHub 将该仓库设为 Private。`
+        `仓库 ${owner}/${repoName} 已存在但目前为公开仓库（Public）！为防止泄露你的个人配置与插件清单，已拒绝同步。请更换一个私有仓库名，或先在 GitHub 将该仓库设为 Private。`
       )
     }
     return {
       created: false,
       fullName: check.data.full_name,
       private: true,
+      defaultBranch: check.data.default_branch || 'main',
       htmlUrl: check.data.html_url,
     }
   }
@@ -149,9 +158,9 @@ export async function ensurePrivatePluginsRepo(token, owner, repoName = DEFAULT_
       name: repoName,
       private: true,
       auto_init: true,
-      description: 'My private DeepSeek Harness plugins.md sync repository (managed by dsh-compat-keeper)',
+      description: 'My private DeepSeek Harness plugins & config snapshot repository (managed by dsh-compat-keeper)',
     }),
-  })
+  }, { fetchImpl })
   if (!created.ok) {
     throw new Error(
       `自动创建私有仓库 ${owner}/${repoName} 失败 (HTTP ${created.status}): ${created.data?.message || '请确认授权包含 repo 权限，或先在 GitHub 手动新建同名私有仓库'}`
@@ -161,19 +170,20 @@ export async function ensurePrivatePluginsRepo(token, owner, repoName = DEFAULT_
     created: true,
     fullName: created.data.full_name,
     private: Boolean(created.data.private),
+    defaultBranch: created.data.default_branch || 'main',
     htmlUrl: created.data.html_url,
   }
 }
 
 /**
- * 推送本地 plugins.md 到私有仓库
+ * 推送本地 plugins.md 到私有仓库（保留向后兼容）
  */
-export async function pushPluginsMdToGithub({ token, owner, repoName = DEFAULT_PRIVATE_REPO, content }) {
-  const repo = await ensurePrivatePluginsRepo(token, owner, repoName)
+export async function pushPluginsMdToGithub({ token, owner, repoName = DEFAULT_PRIVATE_REPO, content, fetchImpl = fetch }) {
+  const repo = await ensurePrivatePluginsRepo(token, owner, repoName, { fetchImpl })
   const url = `${GH_API}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}/contents/${TARGET_FILE_PATH}`
 
   let sha
-  const existing = await ghJson(url, { headers: ghHeaders(token) })
+  const existing = await ghJson(url, { headers: ghHeaders(token) }, { fetchImpl })
   if (existing.ok && existing.data?.sha) {
     sha = existing.data.sha
   }
@@ -188,7 +198,7 @@ export async function pushPluginsMdToGithub({ token, owner, repoName = DEFAULT_P
     method: 'PUT',
     headers: ghHeaders(token),
     body: JSON.stringify(body),
-  })
+  }, { fetchImpl })
   if (!put.ok) {
     throw new Error(`推送 plugins.md 失败 (HTTP ${put.status}): ${put.data?.message || ''}`)
   }
@@ -202,13 +212,13 @@ export async function pushPluginsMdToGithub({ token, owner, repoName = DEFAULT_P
 }
 
 /**
- * 从私有仓库拉取 plugins.md（用于换新电脑一键恢复）
+ * 从私有仓库拉取 plugins.md（保留向后兼容）
  */
-export async function pullPluginsMdFromGithub({ token, owner, repoName = DEFAULT_PRIVATE_REPO }) {
+export async function pullPluginsMdFromGithub({ token, owner, repoName = DEFAULT_PRIVATE_REPO, fetchImpl = fetch }) {
   const url = `${GH_API}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}/contents/${TARGET_FILE_PATH}`
-  const r = await ghJson(url, { headers: ghHeaders(token) })
+  const r = await ghJson(url, { headers: ghHeaders(token) }, { fetchImpl })
   if (r.status === 404) {
-    throw new Error(`私有仓库 ${owner}/${repoName} 中还没有 plugins.md，请先在旧电脑点一次「推送 plugins.md」`)
+    throw new Error(`私有仓库 ${owner}/${repoName} 中还没有 plugins.md，请先在旧电脑点一次推送`)
   }
   if (!r.ok || !r.data?.content) {
     throw new Error(`拉取 plugins.md 失败 (HTTP ${r.status}): ${r.data?.message || ''}`)
@@ -218,5 +228,261 @@ export async function pullPluginsMdFromGithub({ token, owner, repoName = DEFAULT
     repo: `${owner}/${repoName}`,
     sha: r.data.sha,
     content: decoded,
+  }
+}
+
+/**
+ * 通过 GitHub Git Data API 将 plugins.md + snapshot/** 原子打包为 1 个 Commit 推送：
+ *   - 自动比对远端 blob SHA-1，未改动文件直接复用远端 blob，极速省配额
+ *   - 清理 snapshot/ 下已删除的陈旧文件，同时保留仓库根目录其他非快照文件
+ */
+export async function pushSnapshotToGithub({
+  token,
+  owner,
+  repoName = DEFAULT_PRIVATE_REPO,
+  pluginsMd = '',
+  manifest,
+  files = [],
+  message = '',
+  fetchImpl = fetch,
+}) {
+  const repo = await ensurePrivatePluginsRepo(token, owner, repoName, { fetchImpl })
+  const branch = repo.defaultBranch || 'main'
+  const baseUrl = `${GH_API}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}`
+  const headers = ghHeaders(token)
+
+  // 1. 获取当前分支 HEAD commit 与递归树（刚自动创建的私有仓库给 GitHub 留短暂初始化缓冲）
+  let refRes = null
+  const maxRefTries = repo.created ? 5 : 1
+  for (let attempt = 0; attempt < maxRefTries; attempt++) {
+    refRes = await ghJson(`${baseUrl}/git/ref/heads/${encodeURIComponent(branch)}`, { headers }, { fetchImpl })
+    if (refRes.ok && refRes.data?.object?.sha) break
+    if (attempt + 1 < maxRefTries) await new Promise(r => setTimeout(r, 700))
+  }
+  if (!refRes?.ok || !refRes.data?.object?.sha) {
+    throw new Error(`读取远端分支 ${branch} 失败 (HTTP ${refRes?.status || 0}): ${refRes?.data?.message || ''}`)
+  }
+  const headCommitSha = refRes.data.object.sha
+
+  const commitRes = await ghJson(`${baseUrl}/git/commits/${headCommitSha}`, { headers }, { fetchImpl })
+  if (!commitRes.ok || !commitRes.data?.tree?.sha) {
+    throw new Error(`读取远端提交树失败 (HTTP ${commitRes.status}): ${commitRes.data?.message || ''}`)
+  }
+  const baseTreeSha = commitRes.data.tree.sha
+
+  const treeRes = await ghJson(`${baseUrl}/git/trees/${baseTreeSha}?recursive=1`, { headers }, { fetchImpl })
+  const existingBlobs = new Map()
+  const preservedNonSnapshot = []
+  if (treeRes.ok && Array.isArray(treeRes.data?.tree)) {
+    for (const item of treeRes.data.tree) {
+      if (item.type !== 'blob' || !item.path) continue
+      existingBlobs.set(item.path, item.sha)
+      if (item.path !== TARGET_FILE_PATH && !item.path.startsWith('snapshot/')) {
+        preservedNonSnapshot.push({
+          path: item.path,
+          mode: item.mode || '100644',
+          type: 'blob',
+          sha: item.sha,
+        })
+      }
+    }
+  }
+
+  // 2. 准备本次要写入的所有文件（plugins.md + snapshot/manifest.json + snapshot/**）
+  const manifestJson = `${JSON.stringify(manifest, null, 2)}\n`
+  const desired = [
+    { path: TARGET_FILE_PATH, content: String(pluginsMd || '') },
+    { path: 'snapshot/manifest.json', content: manifestJson },
+    ...files.map(f => ({ path: f.path, content: String(f.content ?? '') })),
+  ]
+
+  // 3. 仅上传内容变化的 blob（并发上限 6）
+  const newTreeEntries = [...preservedNonSnapshot]
+  let uploadedCount = 0
+  let reusedCount = 0
+  let cursor = 0
+  const workers = Array.from({ length: Math.min(6, desired.length) }, async () => {
+    while (cursor < desired.length) {
+      const item = desired[cursor++]
+      const localSha1 = gitBlobSha1(item.content)
+      if (existingBlobs.get(item.path) === localSha1) {
+        newTreeEntries.push({ path: item.path, mode: '100644', type: 'blob', sha: localSha1 })
+        reusedCount++
+        continue
+      }
+      const blobRes = await ghJson(`${baseUrl}/git/blobs`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          content: Buffer.from(item.content, 'utf8').toString('base64'),
+          encoding: 'base64',
+        }),
+      }, { fetchImpl })
+      if (!blobRes.ok || !blobRes.data?.sha) {
+        throw new Error(`上传文件 ${item.path} 失败 (HTTP ${blobRes.status}): ${blobRes.data?.message || ''}`)
+      }
+      newTreeEntries.push({ path: item.path, mode: '100644', type: 'blob', sha: blobRes.data.sha })
+      uploadedCount++
+    }
+  })
+  await Promise.all(workers)
+
+  // 4. 创建新 Tree（不传 base_tree，确保已移除的旧 snapshot 文件被彻底清理，同时保留 preservedNonSnapshot）
+  const createTreeRes = await ghJson(`${baseUrl}/git/trees`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ tree: newTreeEntries }),
+  }, { fetchImpl })
+  if (!createTreeRes.ok || !createTreeRes.data?.sha) {
+    throw new Error(`创建远端文件树失败 (HTTP ${createTreeRes.status}): ${createTreeRes.data?.message || ''}`)
+  }
+
+  // 5. 创建单个原子 Commit 并推进分支 HEAD
+  const commitMsg = String(message || '').trim()
+    || `chore: sync DSH snapshot (${new Date().toISOString().slice(0, 16).replace('T', ' ')} UTC)`
+  const createCommitRes = await ghJson(`${baseUrl}/git/commits`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      message: commitMsg,
+      tree: createTreeRes.data.sha,
+      parents: [headCommitSha],
+    }),
+  }, { fetchImpl })
+  if (!createCommitRes.ok || !createCommitRes.data?.sha) {
+    throw new Error(`创建远端存档提交失败 (HTTP ${createCommitRes.status}): ${createCommitRes.data?.message || ''}`)
+  }
+  const newCommitSha = createCommitRes.data.sha
+
+  const patchRefRes = await ghJson(`${baseUrl}/git/refs/heads/${encodeURIComponent(branch)}`, {
+    method: 'PATCH',
+    headers,
+    body: JSON.stringify({ sha: newCommitSha, force: false }),
+  }, { fetchImpl })
+  if (!patchRefRes.ok) {
+    throw new Error(`更新远端分支失败 (HTTP ${patchRefRes.status}): ${patchRefRes.data?.message || '远端可能有其他电脑刚刚推送，请先拉取再推'}`)
+  }
+
+  return {
+    repo: repo.fullName,
+    branch,
+    private: repo.private,
+    htmlUrl: `${repo.htmlUrl}/commit/${newCommitSha}`,
+    commitSha: newCommitSha,
+    shortSha: newCommitSha.slice(0, 7),
+    message: commitMsg,
+    uploadedCount,
+    reusedCount,
+    totalFiles: desired.length,
+    pushedAt: new Date().toISOString(),
+  }
+}
+
+/**
+ * 列出私有仓库中最近的环境快照存档（用于恢复抽屉里的历史回滚下拉框）
+ */
+export async function listSnapshotCommits({
+  token,
+  owner,
+  repoName = DEFAULT_PRIVATE_REPO,
+  limit = 10,
+  fetchImpl = fetch,
+}) {
+  const baseUrl = `${GH_API}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}`
+  const r = await ghJson(
+    `${baseUrl}/commits?path=snapshot/manifest.json&per_page=${Math.min(20, Math.max(1, limit))}`,
+    { headers: ghHeaders(token) },
+    { fetchImpl }
+  )
+  if (r.status === 404) return []
+  if (!r.ok || !Array.isArray(r.data)) {
+    throw new Error(`获取历史存档列表失败 (HTTP ${r.status}): ${r.data?.message || ''}`)
+  }
+  return r.data.map(c => ({
+    sha: c.sha,
+    shortSha: String(c.sha || '').slice(0, 7),
+    message: String(c.commit?.message || '').split('\n')[0],
+    date: c.commit?.committer?.date || c.commit?.author?.date || null,
+  }))
+}
+
+/**
+ * 拉取指定（或最新）存档的完整环境快照
+ */
+export async function pullSnapshotFromGithub({
+  token,
+  owner,
+  repoName = DEFAULT_PRIVATE_REPO,
+  commitSha = null,
+  fetchImpl = fetch,
+}) {
+  const repo = await ensurePrivatePluginsRepo(token, owner, repoName, { fetchImpl })
+  const branch = repo.defaultBranch || 'main'
+  const baseUrl = `${GH_API}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}`
+  const headers = ghHeaders(token)
+
+  let targetSha = typeof commitSha === 'string' && /^[0-9a-f]{7,40}$/i.test(commitSha.trim())
+    ? commitSha.trim()
+    : null
+  if (!targetSha) {
+    const refRes = await ghJson(`${baseUrl}/git/ref/heads/${encodeURIComponent(branch)}`, { headers }, { fetchImpl })
+    if (!refRes.ok || !refRes.data?.object?.sha) {
+      throw new Error(`读取远端分支 ${branch} 失败 (HTTP ${refRes.status}): ${refRes.data?.message || ''}`)
+    }
+    targetSha = refRes.data.object.sha
+  }
+
+  const commitRes = await ghJson(`${baseUrl}/git/commits/${targetSha}`, { headers }, { fetchImpl })
+  if (!commitRes.ok || !commitRes.data?.tree?.sha) {
+    throw new Error(`读取存档提交 ${targetSha} 失败 (HTTP ${commitRes.status}): ${commitRes.data?.message || ''}`)
+  }
+
+  const treeRes = await ghJson(`${baseUrl}/git/trees/${commitRes.data.tree.sha}?recursive=1`, { headers }, { fetchImpl })
+  if (!treeRes.ok || !Array.isArray(treeRes.data?.tree)) {
+    throw new Error(`读取存档文件树失败 (HTTP ${treeRes.status}): ${treeRes.data?.message || ''}`)
+  }
+
+  const wanted = treeRes.data.tree.filter(
+    item => item.type === 'blob' && (item.path === TARGET_FILE_PATH || item.path.startsWith('snapshot/'))
+  )
+  const hasManifest = wanted.some(w => w.path === 'snapshot/manifest.json')
+  if (!hasManifest) {
+    throw new Error(`仓库 ${repo.fullName} 中还没有新版环境快照（snapshot/manifest.json），请先在旧电脑点击一次「推送」`)
+  }
+
+  const filesMap = {}
+  let pluginsMd = ''
+  let cursor = 0
+  const workers = Array.from({ length: Math.min(6, wanted.length) }, async () => {
+    while (cursor < wanted.length) {
+      const item = wanted[cursor++]
+      const blobRes = await ghJson(`${baseUrl}/git/blobs/${item.sha}`, { headers }, { fetchImpl })
+      if (!blobRes.ok || typeof blobRes.data?.content !== 'string') {
+        throw new Error(`读取云端文件 ${item.path} 失败 (HTTP ${blobRes.status})`)
+      }
+      const text = Buffer.from(blobRes.data.content.replace(/\n/g, ''), 'base64').toString('utf8')
+      if (item.path === TARGET_FILE_PATH) pluginsMd = text
+      else filesMap[item.path] = text
+    }
+  })
+  await Promise.all(workers)
+
+  let manifest = null
+  try {
+    manifest = JSON.parse(filesMap['snapshot/manifest.json'])
+  } catch {
+    throw new Error('云端 snapshot/manifest.json 解析失败')
+  }
+
+  return {
+    repo: repo.fullName,
+    branch,
+    commitSha: targetSha,
+    shortSha: targetSha.slice(0, 7),
+    commitMessage: String(commitRes.data.message || '').split('\n')[0],
+    committedAt: commitRes.data.committer?.date || commitRes.data.author?.date || null,
+    manifest,
+    filesMap,
+    pluginsMd,
   }
 }

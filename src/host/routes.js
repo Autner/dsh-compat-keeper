@@ -19,16 +19,20 @@ import {
 import {
   DEFAULT_PRIVATE_REPO,
   ensurePrivatePluginsRepo,
+  listSnapshotCommits,
   openGithubUrlInBrowser,
   pollGithubDeviceFlow,
   pullPluginsMdFromGithub,
+  pullSnapshotFromGithub,
   pushPluginsMdToGithub,
+  pushSnapshotToGithub,
   startGithubDeviceFlow,
   verifyGithubToken,
 } from '../core/github.js'
 import {
   checkCrossVersionUpdates,
   getRestoreJobStatus,
+  installPluginSpecOnly,
   installSinglePlugin,
   startBatchCrossUpdateJob,
   startBatchRestoreJob,
@@ -36,14 +40,31 @@ import {
 } from '../core/installer.js'
 import { runSelfCheck } from '../core/selfcheck.js'
 import {
+  collectLocalSnapshot,
+  createPreRestoreBackup,
+  ensureRescueScript,
+  normalizeSnapshotConfig,
+  planSnapshotRestore,
+  scanCustomPathRule,
+  withOpLock,
+  writeRestoredSnapshotFiles,
+} from '../core/snapshot.js'
+import {
   clearGithubAuth,
   loadGithubAuth,
   loadGuardSettings,
   loadGuardState,
+  loadSnapshotConfig,
+  loadSyncBaseline,
   readJsonSafe,
   saveGithubAuth,
   saveGuardSettings,
+  saveGuardState,
+  saveSnapshotConfig,
+  saveSyncBaseline,
 } from '../core/storage.js'
+import { diffThreeWay } from '../core/sync-merge.js'
+import { pickLocalDirectory } from './dialog.js'
 import { scheduleDesktopRestart } from './restart.js'
 
 export const ROUTE_PREFIX = '/api/plugin-guard'
@@ -191,6 +212,78 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
     return () => {}
   }
 
+  const dshHome = path.resolve(profileDir, '..', '..')
+  let cachedPulledSnapshot = null
+  let snapshotRestoreJob = {
+    running: false,
+    step: 0,
+    totalSteps: 4,
+    stepLabel: '',
+    installed: [],
+    failed: [],
+    writtenCount: 0,
+    skippedUnsafe: [],
+    backupId: null,
+    rescueCommand: null,
+    summary: null,
+    error: null,
+  }
+
+  const buildRescueCommand = () => {
+    const scriptPath = ensureRescueScript(guardDir, profileDir)
+    return `node "${scriptPath.replace(/\\/g, '/')}"`
+  }
+
+  const computeQuickSnapshotSummary = () => {
+    try {
+      const cfg = normalizeSnapshotConfig(loadSnapshotConfig(guardDir))
+      const state = loadGuardState(guardDir)
+      const baseline = loadSyncBaseline(guardDir)
+      const snap = collectLocalSnapshot({
+        dshHome,
+        profileDir,
+        guardDir,
+        snapshotConfig: cfg,
+        dshVersion: state.lastDshVersion || 'unknown',
+      })
+      let changedCount = 0
+      if (baseline?.files) {
+        const d = diffThreeWay({
+          base: baseline.files,
+          local: snap.digests,
+          remote: baseline.files,
+          includedModules: snap.manifest.includedModules,
+        })
+        changedCount = d.counts.keep + d.counts.conflict
+      } else {
+        changedCount = snap.files.length
+      }
+      return {
+        config: cfg,
+        totalFiles: snap.files.length,
+        totalBytes: snap.totalBytes,
+        customRuleCount: cfg.extraPaths.length,
+        customRulesMeta: snap.manifest.customRules,
+        pausedCount: snap.manifest.pausedPlugins.length,
+        changedCount,
+        hasBaseline: Boolean(baseline?.files),
+        rescueCommand: buildRescueCommand(),
+      }
+    } catch {
+      return {
+        config: normalizeSnapshotConfig(loadSnapshotConfig(guardDir)),
+        totalFiles: 0,
+        totalBytes: 0,
+        customRuleCount: 0,
+        customRulesMeta: [],
+        pausedCount: 0,
+        changedCount: 0,
+        hasBaseline: false,
+        rescueCommand: null,
+      }
+    }
+  }
+
   // writeChanges 传 null 时跟随用户设置（默认 autoFix=false，即只读体检、不改写官方配置）
   async function doAudit(writeChanges = null, inspectRuntimeFibers = true) {
     const effectiveWrite = writeChanges === null ? loadGuardSettings(guardDir).autoFix === true : writeChanges
@@ -219,6 +312,7 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
           settings: loadGuardSettings(guardDir),
           pluginsMd: readPluginsMdFile(guardDir),
           github: sanitizeGithubStatus(auth, guardDir),
+          snapshot: computeQuickSnapshotSummary(),
         })
       },
     },
@@ -734,6 +828,375 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
       methods: ['GET'],
       requestBody: 'buffered',
       fetch: async () => ok(getRestoreJobStatus()),
+    },
+    {
+      path: `${ROUTE_PREFIX}/snapshot/config`,
+      methods: ['GET', 'POST'],
+      requestBody: 'buffered',
+      fetch: async request => {
+        try {
+          if (request.method === 'GET') {
+            return ok(computeQuickSnapshotSummary())
+          }
+          const body = await readBody(request)
+          const normalized = normalizeSnapshotConfig(body)
+          saveSnapshotConfig(guardDir, normalized)
+          return ok(computeQuickSnapshotSummary())
+        } catch (err) {
+          return fail('snapshot-config-failed', err instanceof Error ? err.message : String(err))
+        }
+      },
+    },
+    {
+      path: `${ROUTE_PREFIX}/snapshot/pick-directory`,
+      methods: ['POST'],
+      requestBody: 'buffered',
+      requireLoopback: true,
+      fetch: async request => {
+        try {
+          const body = await readBody(request)
+          const res = await pickLocalDirectory({
+            initialPath: typeof body.initialPath === 'string' ? body.initialPath : '',
+            title: typeof body.title === 'string' && body.title.trim() ? body.title.trim() : '选择要同步的本地文件夹',
+          })
+          return ok(res)
+        } catch (err) {
+          return fail('pick-directory-failed', err instanceof Error ? err.message : String(err))
+        }
+      },
+    },
+    {
+      path: `${ROUTE_PREFIX}/snapshot/preview-dir`,
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: async request => {
+        try {
+          const body = await readBody(request)
+          const rule = normalizeSnapshotConfig({ extraPaths: [body] }).extraPaths[0]
+          if (!rule) return fail('invalid-input', '请输入有效的目录或文件路径')
+          const scan = scanCustomPathRule(rule)
+          return ok({
+            ok: scan.ok,
+            exists: scan.exists,
+            error: scan.error || null,
+            fileCount: scan.files.length,
+            totalBytes: scan.totalBytes,
+            skippedCount: scan.skipped.length,
+            sampleFiles: scan.files.slice(0, 20).map(f => ({ rel: f.rel, size: f.size })),
+            sampleSkipped: scan.skipped.slice(0, 10),
+          })
+        } catch (err) {
+          return fail('snapshot-preview-dir-failed', err instanceof Error ? err.message : String(err))
+        }
+      },
+    },
+    {
+      path: `${ROUTE_PREFIX}/snapshot/push-preview`,
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: async () => {
+        try {
+          const state = loadGuardState(guardDir)
+          const cfg = normalizeSnapshotConfig(loadSnapshotConfig(guardDir))
+          const baseline = loadSyncBaseline(guardDir)
+          const snap = collectLocalSnapshot({
+            dshHome,
+            profileDir,
+            guardDir,
+            snapshotConfig: cfg,
+            dshVersion: state.lastDshVersion || 'unknown',
+          })
+          const changedFiles = []
+          let unchangedCount = 0
+          for (const f of snap.files) {
+            const prevSha = baseline?.files?.[f.path]
+            const curSha = snap.digests[f.path]
+            if (prevSha && prevSha === curSha) {
+              unchangedCount++
+            } else {
+              changedFiles.push({
+                path: f.path,
+                size: f.size,
+                kind: prevSha ? 'modified' : 'added',
+              })
+            }
+          }
+          return ok({
+            blockedBySecrets: snap.secretFindings.length > 0,
+            secretFindings: snap.secretFindings,
+            overSizeLimit: snap.overSizeLimit,
+            totalFiles: snap.files.length,
+            totalBytes: snap.totalBytes,
+            changedFiles,
+            unchangedCount,
+            pausedPlugins: snap.manifest.pausedPlugins,
+            customRules: snap.manifest.customRules,
+            skipped: snap.skipped.slice(0, 20),
+          })
+        } catch (err) {
+          return fail('snapshot-push-preview-failed', err instanceof Error ? err.message : String(err))
+        }
+      },
+    },
+    {
+      path: `${ROUTE_PREFIX}/snapshot/push`,
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: async request => {
+        const auth = loadGithubAuth(guardDir)
+        if (!auth?.token || !auth?.login) {
+          return fail('github-not-connected', '请先授权登录 GitHub 账号')
+        }
+        const body = await readBody(request)
+        try {
+          const result = await withOpLock(guardDir, 'snapshot-push', async () => {
+            await doAudit(false)
+            const state = loadGuardState(guardDir)
+            const cfg = normalizeSnapshotConfig(loadSnapshotConfig(guardDir))
+            const snap = collectLocalSnapshot({
+              dshHome,
+              profileDir,
+              guardDir,
+              snapshotConfig: cfg,
+              dshVersion: state.lastDshVersion || 'unknown',
+            })
+            if (snap.secretFindings.length > 0) {
+              const first = snap.secretFindings[0]
+              throw new Error(`安全扫描拦截：${first.path}${first.line ? ` 第 ${first.line} 行` : ''} 命中「${first.kind}」（${first.excerpt}），已阻止推送`)
+            }
+            if (snap.overSizeLimit) {
+              throw new Error(`快照总大小 (${Math.round(snap.totalBytes / 1024)} KB) 超出 10 MB 上限，请精简自定义目录`)
+            }
+            const pluginsMd = readPluginsMdFile(guardDir)
+            const pushed = await pushSnapshotToGithub({
+              token: auth.token,
+              owner: auth.login,
+              repoName: auth.repoName || DEFAULT_PRIVATE_REPO,
+              pluginsMd,
+              manifest: snap.manifest,
+              files: snap.files,
+              message: typeof body.message === 'string' ? body.message : '',
+            })
+            auth.lastPushedAt = pushed.pushedAt
+            auth.lastPushedContent = pluginsMd
+            auth.lastSnapshotSha = pushed.commitSha
+            saveGithubAuth(guardDir, auth)
+            saveSyncBaseline(guardDir, {
+              version: 1,
+              updatedAt: pushed.pushedAt,
+              commitSha: pushed.commitSha,
+              files: snap.digests,
+              cordisPatchBase: snap.files.find(f => f.path === 'snapshot/profile/cordis.patch.yml')?.content ?? null,
+            })
+            return pushed
+          })
+          return ok({
+            ...result,
+            github: sanitizeGithubStatus(auth, guardDir),
+            snapshot: computeQuickSnapshotSummary(),
+          })
+        } catch (err) {
+          return fail('snapshot-push-failed', err instanceof Error ? err.message : String(err))
+        }
+      },
+    },
+    {
+      path: `${ROUTE_PREFIX}/snapshot/history`,
+      methods: ['GET'],
+      requestBody: 'buffered',
+      fetch: async () => {
+        const auth = loadGithubAuth(guardDir)
+        if (!auth?.token || !auth?.login) {
+          return fail('github-not-connected', '请先授权登录 GitHub 账号')
+        }
+        try {
+          const commits = await listSnapshotCommits({
+            token: auth.token,
+            owner: auth.login,
+            repoName: auth.repoName || DEFAULT_PRIVATE_REPO,
+            limit: 10,
+          })
+          return ok({ commits, rescueCommand: buildRescueCommand() })
+        } catch (err) {
+          return fail('snapshot-history-failed', err instanceof Error ? err.message : String(err))
+        }
+      },
+    },
+    {
+      path: `${ROUTE_PREFIX}/snapshot/pull-preview`,
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: async request => {
+        const auth = loadGithubAuth(guardDir)
+        if (!auth?.token || !auth?.login) {
+          return fail('github-not-connected', '请先授权登录 GitHub 账号')
+        }
+        const body = await readBody(request)
+        try {
+          const pulled = await pullSnapshotFromGithub({
+            token: auth.token,
+            owner: auth.login,
+            repoName: auth.repoName || DEFAULT_PRIVATE_REPO,
+            commitSha: typeof body.commitSha === 'string' && body.commitSha.trim() ? body.commitSha.trim() : null,
+          })
+          cachedPulledSnapshot = pulled
+          const cfg = normalizeSnapshotConfig(loadSnapshotConfig(guardDir))
+          const baseline = loadSyncBaseline(guardDir)
+          const plan = planSnapshotRestore({
+            dshHome,
+            profileDir,
+            guardDir,
+            snapshotConfig: cfg,
+            baseline,
+            remoteManifest: pulled.manifest,
+            remoteFilesMap: pulled.filesMap,
+          })
+          return ok({
+            repo: pulled.repo,
+            commitSha: pulled.commitSha,
+            shortSha: pulled.shortSha,
+            commitMessage: pulled.commitMessage,
+            committedAt: pulled.committedAt,
+            rescueCommand: buildRescueCommand(),
+            ...plan,
+          })
+        } catch (err) {
+          return fail('snapshot-pull-preview-failed', err instanceof Error ? err.message : String(err))
+        }
+      },
+    },
+    {
+      path: `${ROUTE_PREFIX}/snapshot/restore`,
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: async request => {
+        const selfCheck = runSelfCheck({ profileDir, hostContext: ctx })
+        if (!selfCheck.ok) return fail('selfcheck-locked', '本插件自检未通过，已锁定恢复写入')
+        if (snapshotRestoreJob.running) {
+          return fail('busy', '当前已有快照恢复任务正在执行，请等待完成')
+        }
+        const auth = loadGithubAuth(guardDir)
+        if (!auth?.token || !auth?.login) {
+          return fail('github-not-connected', '请先授权登录 GitHub 账号')
+        }
+        const body = await readBody(request)
+        const targetSha = typeof body.commitSha === 'string' && body.commitSha.trim() ? body.commitSha.trim() : null
+        const conflictResolutions = body.conflictResolutions && typeof body.conflictResolutions === 'object' ? body.conflictResolutions : {}
+        const customPathMap = body.customPathMap && typeof body.customPathMap === 'object' ? body.customPathMap : {}
+        const installMissing = body.installMissing !== false
+        const includePluginData = body.includePluginData !== false
+
+        snapshotRestoreJob = {
+          running: true,
+          step: 1,
+          totalSteps: 4,
+          stepLabel: '步骤 1/4：正在拉取存档并本机留底备份…',
+          installed: [],
+          failed: [],
+          writtenCount: 0,
+          skippedUnsafe: [],
+          backupId: null,
+          rescueCommand: buildRescueCommand(),
+          summary: null,
+          error: null,
+        }
+
+        ;(async () => {
+          try {
+            await withOpLock(guardDir, 'snapshot-restore', async () => {
+              const pulled = (cachedPulledSnapshot && (!targetSha || cachedPulledSnapshot.commitSha === targetSha))
+                ? cachedPulledSnapshot
+                : await pullSnapshotFromGithub({
+                    token: auth.token,
+                    owner: auth.login,
+                    repoName: auth.repoName || DEFAULT_PRIVATE_REPO,
+                    commitSha: targetSha,
+                  })
+              cachedPulledSnapshot = pulled
+
+              // 步骤 1：恢复前自动本机留底 + 更新离线自救脚本
+              const bak = createPreRestoreBackup({ profileDir, guardDir })
+              snapshotRestoreJob.backupId = bak.backupId
+              snapshotRestoreJob.rescueCommand = `node "${bak.rescueScript.replace(/\\/g, '/')}"`
+
+              // 步骤 2：安装缺失的第三方插件
+              snapshotRestoreJob.step = 2
+              const cfg = normalizeSnapshotConfig(loadSnapshotConfig(guardDir))
+              const baseline = loadSyncBaseline(guardDir)
+              const plan = planSnapshotRestore({
+                dshHome,
+                profileDir,
+                guardDir,
+                snapshotConfig: cfg,
+                baseline,
+                remoteManifest: pulled.manifest,
+                remoteFilesMap: pulled.filesMap,
+              })
+              if (installMissing && plan.missingPlugins.length > 0) {
+                for (let idx = 0; idx < plan.missingPlugins.length; idx++) {
+                  const item = plan.missingPlugins[idx]
+                  snapshotRestoreJob.stepLabel = `步骤 2/4：正在安装缺失插件 (${idx + 1}/${plan.missingPlugins.length}) ${item.name}…`
+                  try {
+                    await installPluginSpecOnly({ profileDir, item })
+                    snapshotRestoreJob.installed.push(item.name)
+                  } catch (err) {
+                    snapshotRestoreJob.failed.push({
+                      name: item.name,
+                      error: err instanceof Error ? err.message : String(err),
+                    })
+                  }
+                }
+              } else {
+                snapshotRestoreJob.stepLabel = '步骤 2/4：本机插件已齐备，跳过安装'
+              }
+
+              // 步骤 3：精确还原 bundles 顺序/停用状态 + 块级合并 cordis.patch.yml + 技能与自定义目录
+              snapshotRestoreJob.step = 3
+              snapshotRestoreJob.stepLabel = '步骤 3/4：正在还原启停状态、配置与自定义目录…'
+              const res = writeRestoredSnapshotFiles({
+                dshHome,
+                profileDir,
+                guardDir,
+                snapshotConfig: cfg,
+                baseline,
+                remoteManifest: pulled.manifest,
+                remoteFilesMap: pulled.filesMap,
+                conflictResolutions,
+                customPathMap,
+                includePluginData,
+              })
+              snapshotRestoreJob.writtenCount = res.written.length
+              snapshotRestoreJob.skippedUnsafe = res.skippedUnsafe
+              saveSnapshotConfig(guardDir, res.updatedConfig)
+              saveSyncBaseline(guardDir, { ...res.nextBaseline, commitSha: pulled.commitSha })
+
+              // 步骤 4：跑一次兼容性体检并标记待重启
+              snapshotRestoreJob.step = 4
+              snapshotRestoreJob.stepLabel = '步骤 4/4：正在执行兼容性体检与跨版放行…'
+              const auditState = await doAudit(true, false)
+              auditState.pendingRestart = true
+              saveGuardState(guardDir, auditState)
+
+              snapshotRestoreJob.summary = `恢复完成：补装 ${snapshotRestoreJob.installed.length} 个插件` +
+                (snapshotRestoreJob.failed.length ? `（${snapshotRestoreJob.failed.length} 个失败）` : '') +
+                `，写入 ${res.written.length} 项配置/文件，已完成兼容性体检。请点击「⚡ 立即重启生效」。`
+            })
+          } catch (err) {
+            snapshotRestoreJob.error = err instanceof Error ? err.message : String(err)
+            snapshotRestoreJob.summary = `恢复失败：${snapshotRestoreJob.error}`
+          } finally {
+            snapshotRestoreJob.running = false
+          }
+        })()
+
+        return ok({ ...snapshotRestoreJob })
+      },
+    },
+    {
+      path: `${ROUTE_PREFIX}/snapshot/restore-status`,
+      methods: ['GET'],
+      requestBody: 'buffered',
+      fetch: async () => ok({ ...snapshotRestoreJob }),
     },
   ]
 

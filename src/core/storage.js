@@ -113,3 +113,25 @@ export function clearGithubAuth(guardDir) {
     if (fs.existsSync(fp)) fs.unlinkSync(fp)
   } catch { /* ignore */ }
 }
+
+export function loadSnapshotConfig(guardDir) {
+  return readJsonSafe(path.join(guardDir, 'snapshot-config.json'), {
+    includeCore: true,
+    includePluginData: false,
+    extraPaths: [],
+  })
+}
+
+export function saveSnapshotConfig(guardDir, config) {
+  writeJsonAtomic(path.join(guardDir, 'snapshot-config.json'), config)
+  return config
+}
+
+export function loadSyncBaseline(guardDir) {
+  return readJsonSafe(path.join(guardDir, 'sync-baseline.json'), null)
+}
+
+export function saveSyncBaseline(guardDir, baseline) {
+  writeJsonAtomic(path.join(guardDir, 'sync-baseline.json'), baseline)
+  return baseline
+}

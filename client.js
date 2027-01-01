@@ -19,55 +19,108 @@ window.__ModuleLoader__.load({
     const TAB_ID = 'dsh-compat-keeper'
     const STYLE_ID = 'dsh-compat-keeper-styles'
 
-    // ===== 轻量样式注入（自适应浅色/深色主题） =====
+    // ===== 轻量样式注入（高区分度现代卡片风格，自适应浅色/深色主题） =====
     function ensureStyles() {
       if (typeof document === 'undefined' || document.getElementById(STYLE_ID)) return
       const style = document.createElement('style')
       style.id = STYLE_ID
       style.textContent = `
-        .dpg-badge{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;font-size:11.5px;font-weight:600;line-height:1.4;border:1px solid transparent;vertical-align:middle}
-        .dpg-badge.amber{background:rgba(245,158,11,.14);color:#b45309;border-color:rgba(245,158,11,.45)}
-        .dpg-badge.red{background:rgba(239,68,68,.14);color:#b91c1c;border-color:rgba(239,68,68,.45)}
-        .dpg-badge.green{background:rgba(16,185,129,.14);color:#047857;border-color:rgba(16,185,129,.4)}
-        .dpg-badge.blue{background:rgba(59,130,246,.14);color:#1d4ed8;border-color:rgba(59,130,246,.4)}
-        .dpg-wrap{padding:18px 22px 28px;font-size:13px;color:var(--dsh-text-primary, inherit);max-width:1120px}
-        .dpg-card{border-radius:10px;padding:13px 16px;border:1px solid var(--dsh-border-subtle, rgba(128,128,128,.25));background:var(--dsh-surface-secondary, rgba(128,128,128,.06));margin-bottom:14px}
-        .dpg-card.amber{background:rgba(245,158,11,.10);border-color:rgba(245,158,11,.4)}
-        .dpg-card.red{background:rgba(239,68,68,.10);border-color:rgba(239,68,68,.4)}
-        .dpg-card.green{background:rgba(16,185,129,.09);border-color:rgba(16,185,129,.35)}
+        .dpg-wrap{width:100%;max-width:none;padding:20px 28px 44px;box-sizing:border-box;font-size:13.5px;line-height:1.5;color:var(--dsw-alias-label-primary, inherit)}
+        .dpg-sdot{display:inline-block;width:7px;height:7px;border-radius:50%;flex:none}
+        .dpg-sdot.green{background:#10b981}
+        .dpg-sdot.amber{background:#f59e0b}
+        .dpg-sdot.red{background:#ef4444}
+        .dpg-sdot.blue{background:#2563eb}
+        .dpg-badge{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600;line-height:1.35;border:none;vertical-align:middle;white-space:nowrap}
+        .dpg-badge.amber{background:rgba(245,158,11,.14);color:#b45309}
+        .dpg-badge.red{background:rgba(239,68,68,.12);color:#dc2626}
+        .dpg-badge.green{background:rgba(16,185,129,.12);color:#047857}
+        .dpg-badge.blue{background:rgba(37,99,235,.11);color:#1d4ed8}
+        .dpg-check-circle{width:26px;height:26px;border-radius:50%;background:rgba(16,185,129,.12);border:1px solid rgba(16,185,129,.35);color:#059669;display:inline-flex;align-items:center;justify-content:center;font-weight:800;font-size:13px;flex:none}
+        .dpg-check-circle.err{background:rgba(239,68,68,.12);border-color:rgba(239,68,68,.38);color:#dc2626}
+        .dpg-card{border-radius:12px;padding:14px 18px;border:1px solid var(--dsw-alias-border-primary, rgba(15,23,42,.10));background:var(--dsw-alias-bg-primary, #ffffff);box-shadow:0 1px 3px rgba(15,23,42,.04),0 4px 12px rgba(15,23,42,.025);margin-bottom:14px}
+        .dpg-card.amber{background:rgba(245,158,11,.09);border-color:rgba(245,158,11,.32);box-shadow:none}
+        .dpg-card.red{background:rgba(239,68,68,.08);border-color:rgba(239,68,68,.32);box-shadow:none}
+        .dpg-card.green{background:rgba(16,185,129,.08);border-color:rgba(16,185,129,.30);box-shadow:none}
+        .dpg-strip{border-radius:12px;border:1px solid var(--dsw-alias-border-primary, rgba(15,23,42,.10));background:var(--dsw-alias-bg-primary, #ffffff);box-shadow:0 1px 3px rgba(15,23,42,.04),0 4px 12px rgba(15,23,42,.025);margin-bottom:14px;overflow:hidden}
+        .dpg-strip.green-accent{border-left:4px solid #10b981}
+        .dpg-strip.red-accent{border-left:4px solid #ef4444;background:rgba(239,68,68,.05)}
+        .dpg-strip.blue-accent{border-left:4px solid #2563eb}
+        .dpg-strip-head{padding:14px 20px;display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+        .dpg-strip-left{display:flex;align-items:center;gap:12px;min-width:0;flex:1}
+        .dpg-strip-title{font-weight:700;font-size:14px;letter-spacing:-.01em;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+        .dpg-strip-sub{font-size:12.5px;color:var(--dsw-alias-label-secondary, #64748b);margin-top:2px}
+        .dpg-code-tag{font-family:ui-monospace,Consolas,monospace;font-size:12px;padding:1px 6px;border-radius:5px;background:rgba(37,99,235,.08);color:#1d4ed8}
+        .dpg-drawer{border-top:1px solid var(--dsw-alias-border-primary, rgba(15,23,42,.08));background:var(--dsw-alias-bg-secondary, rgba(15,23,42,.025));padding:16px 20px;display:flex;flex-direction:column;gap:12px}
+        .dpg-list{border:1px solid var(--dsw-alias-border-primary, rgba(15,23,42,.09));border-radius:10px;background:var(--dsw-alias-bg-primary, #ffffff);overflow:hidden}
+        .dpg-list-row{padding:11px 14px;border-bottom:1px solid var(--dsw-alias-border-primary, rgba(15,23,42,.07));display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+        .dpg-list-row:last-child{border-bottom:none}
+        .dpg-grid-2{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}
+        .dpg-grid-3{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px}
+        .dpg-radio-card{display:flex;align-items:flex-start;gap:7px;padding:9px 11px;border-radius:9px;border:1.5px solid var(--dsw-alias-border-primary, rgba(15,23,42,.12));background:var(--dsw-alias-bg-primary, #ffffff);cursor:pointer;font-size:12px;transition:border-color .14s,background .14s}
+        .dpg-radio-card.selected{border-color:#2563eb;background:rgba(37,99,235,.07)}
+        .dpg-steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:8px}
+        .dpg-step{padding:8px 10px;border-radius:8px;border:1px solid var(--dsw-alias-border-primary, rgba(15,23,42,.10));background:var(--dsw-alias-bg-primary, #ffffff);font-size:12px;font-weight:600;text-align:center;opacity:.65}
+        .dpg-step.done{border-color:rgba(16,185,129,.40);background:rgba(16,185,129,.12);color:#047857;opacity:1}
         .dpg-row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
         .dpg-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-        .dpg-btn{border:1px solid var(--dsh-border-default, rgba(128,128,128,.35));background:var(--dsh-surface-primary, transparent);color:inherit;padding:5px 11px;border-radius:7px;font-size:12px;cursor:pointer;display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
-        .dpg-btn:hover{background:rgba(128,128,128,.12)}
-        .dpg-btn:disabled{opacity:.5;cursor:not-allowed}
-        .dpg-btn.primary{background:#2563eb;border-color:#2563eb;color:#fff;font-weight:600}
-        .dpg-btn.primary:hover{background:#1d4ed8}
-        .dpg-btn.danger{background:rgba(239,68,68,.14);border-color:rgba(239,68,68,.45);color:#dc2626;font-weight:600}
-        .dpg-btn.amber{background:rgba(245,158,11,.14);border-color:rgba(245,158,11,.45);color:#b45309;font-weight:600}
-        .dpg-btn.star{border-color:rgba(245,158,11,.4);background:rgba(245,158,11,.07);color:inherit}
-        .dpg-btn.star:hover{background:rgba(245,158,11,.16);border-color:rgba(245,158,11,.65)}
-        .dpg-btn.sm{padding:3px 9px;font-size:11.5px;border-radius:6px}
+        .dpg-btn{border:1px solid var(--dsw-alias-border-primary, rgba(15,23,42,.15));background:var(--dsw-alias-bg-primary, #ffffff);color:inherit;padding:6px 13px;border-radius:8px;font-size:12.5px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:5px;white-space:nowrap;transition:background .14s,border-color .14s}
+        .dpg-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover, rgba(15,23,42,.05));border-color:rgba(15,23,42,.24)}
+        .dpg-btn:disabled{opacity:.48;cursor:not-allowed}
+        .dpg-btn.primary{background:#2563eb;border-color:#2563eb;color:#ffffff}
+        .dpg-btn.primary:hover:not(:disabled){background:#1d4ed8;border-color:#1d4ed8}
+        .dpg-btn.ghost{border-color:transparent;background:transparent;color:var(--dsw-alias-label-secondary, #475569);padding:5px 9px}
+        .dpg-btn.ghost:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover, rgba(15,23,42,.06));color:inherit}
+        .dpg-btn.soft-active{background:rgba(37,99,235,.10);border-color:rgba(37,99,235,.38);color:#1d4ed8}
+        .dpg-btn.danger{background:rgba(239,68,68,.10);border-color:rgba(239,68,68,.32);color:#dc2626}
+        .dpg-btn.amber{background:rgba(245,158,11,.10);border-color:rgba(245,158,11,.35);color:#b45309}
+        .dpg-btn.star{border-color:rgba(245,158,11,.32);background:rgba(245,158,11,.06);color:#b45309}
+        .dpg-btn.star:hover:not(:disabled){background:rgba(245,158,11,.14)}
+        .dpg-btn.sm{padding:4.5px 10.5px;font-size:12px;border-radius:7px}
         .dpg-split{display:inline-flex;align-items:stretch}
         .dpg-split .dpg-btn:first-child{border-top-right-radius:0;border-bottom-right-radius:0;border-right:none}
-        .dpg-split .dpg-btn:last-child{border-top-left-radius:0;border-bottom-left-radius:0;padding:3px 6px}
-        .dpg-kpi{padding:5px 11px;border-radius:8px;border:1px solid var(--dsh-border-subtle, rgba(128,128,128,.28));background:transparent;color:inherit;cursor:pointer;font-size:12px;font-weight:600}
-        .dpg-kpi.active{border-color:#2563eb;box-shadow:0 0 0 1px #2563eb}
-        .dpg-table{width:100%;border-collapse:separate;border-spacing:0;border:1px solid var(--dsh-border-subtle, rgba(128,128,128,.25));border-radius:10px;overflow:hidden}
-        .dpg-table th{text-align:left;font-size:11.5px;opacity:.72;padding:9px 12px;background:rgba(128,128,128,.07);border-bottom:1px solid var(--dsh-border-subtle, rgba(128,128,128,.2))}
-        .dpg-table td{padding:10px 12px;border-bottom:1px solid var(--dsh-border-subtle, rgba(128,128,128,.15));vertical-align:middle;font-size:12.5px}
-        .dpg-table tr:last-child td{border-bottom:none}
-        .dpg-input{width:100%;padding:7px 10px;border-radius:7px;border:1px solid var(--dsh-border-default, rgba(128,128,128,.35));background:var(--dsh-surface-primary, rgba(128,128,128,.06));color:inherit;font-size:12.5px;box-sizing:border-box}
-        .dpg-pre{background:#0f172a;color:#e2e8f0;padding:11px 13px;border-radius:8px;font-family:ui-monospace,Consolas,monospace;font-size:12px;white-space:pre-wrap;max-height:260px;overflow:auto;line-height:1.5}
-        .dpg-banner{position:fixed;bottom:20px;right:24px;z-index:99999;max-width:580px;width:calc(100% - 48px);padding:11px 14px;border-radius:10px;display:flex;align-items:center;gap:10px;box-shadow:0 12px 32px rgba(0,0,0,.22);font-size:12.5px;border:1px solid transparent;pointer-events:auto;-webkit-app-region:no-drag;app-region:no-drag}
+        .dpg-split .dpg-btn:last-child{border-top-left-radius:0;border-bottom-left-radius:0;padding:4px 7px}
+        .dpg-plugins-card{border-radius:12px;border:1px solid var(--dsw-alias-border-primary, rgba(15,23,42,.10));background:var(--dsw-alias-bg-primary, #ffffff);box-shadow:0 1px 3px rgba(15,23,42,.04),0 4px 12px rgba(15,23,42,.025);overflow:visible}
+        .dpg-plugins-toolbar{padding:12px 18px;border-bottom:1px solid var(--dsw-alias-border-primary, rgba(15,23,42,.08));display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+        .dpg-filter-group{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
+        .dpg-filter-btn{border:1px solid transparent;background:transparent;color:var(--dsw-alias-label-secondary, #475569);padding:5px 11px;border-radius:8px;font-size:12.5px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:6px;transition:all .14s}
+        .dpg-filter-btn:hover{background:var(--dsw-alias-interactive-bg-hover, rgba(15,23,42,.05));color:inherit}
+        .dpg-filter-btn.active{background:rgba(37,99,235,.10);color:#1d4ed8;border-color:rgba(37,99,235,.28)}
+        .dpg-menu-wrap{position:relative;display:inline-block}
+        .dpg-menu-pop{position:absolute;right:0;top:calc(100% + 6px);z-index:50;min-width:168px;padding:5px;border-radius:10px;border:1px solid var(--dsw-alias-border-primary, rgba(15,23,42,.12));background:var(--dsw-alias-bg-primary, #ffffff);box-shadow:0 10px 28px rgba(15,23,42,.14);display:flex;flex-direction:column;gap:2px}
+        .dpg-menu-item{border:none;background:transparent;color:inherit;text-align:left;padding:7px 10px;border-radius:7px;font-size:12.5px;font-weight:500;cursor:pointer;white-space:nowrap}
+        .dpg-menu-item:hover{background:var(--dsw-alias-interactive-bg-hover, rgba(15,23,42,.06))}
+        .dpg-kpi{padding:5px 11px;border-radius:8px;border:1px solid var(--dsw-alias-border-primary, rgba(15,23,42,.14));background:transparent;color:inherit;cursor:pointer;font-size:12px;font-weight:600}
+        .dpg-kpi.active{border-color:#2563eb;background:rgba(37,99,235,.09);color:#1d4ed8}
+        .dpg-table-scroll{overflow-x:auto;border-bottom-left-radius:12px;border-bottom-right-radius:12px}
+        .dpg-table{width:100%;border-collapse:collapse}
+        .dpg-table th{text-align:left;font-size:12px;font-weight:600;color:var(--dsw-alias-label-secondary, #64748b);padding:10px 18px;background:var(--dsw-alias-bg-secondary, rgba(15,23,42,.025));border-bottom:1px solid var(--dsw-alias-border-primary, rgba(15,23,42,.08));white-space:nowrap}
+        .dpg-table td{padding:13px 18px;border-bottom:1px solid var(--dsw-alias-border-primary, rgba(15,23,42,.06));vertical-align:middle;font-size:13px}
+        .dpg-table tbody tr:last-child td{border-bottom:none}
+        .dpg-table tbody tr:hover{background:var(--dsw-alias-interactive-bg-hover, rgba(15,23,42,.02))}
+        .dpg-notice-bar{border-radius:10px;padding:10px 14px;border:1px solid rgba(37,99,235,.24);background:rgba(37,99,235,.07);margin-bottom:14px;display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:12.5px}
+        .dpg-input{width:100%;padding:7px 11px;border-radius:8px;border:1px solid var(--dsw-alias-border-primary, rgba(15,23,42,.18));background:var(--dsw-alias-bg-primary, #ffffff);color:inherit;font-size:12.5px;box-sizing:border-box;outline:none}
+        .dpg-input:focus{border-color:#2563eb;box-shadow:0 0 0 3px rgba(37,99,235,.12)}
+        .dpg-pre{background:#0f172a;color:#e2e8f0;padding:12px 14px;border-radius:9px;font-family:ui-monospace,Consolas,monospace;font-size:12px;white-space:pre-wrap;max-height:260px;overflow:auto;line-height:1.5}
+        .dpg-banner{position:fixed;bottom:20px;right:24px;z-index:99999;max-width:560px;width:calc(100% - 48px);padding:12px 15px;border-radius:11px;display:flex;align-items:center;gap:10px;box-shadow:0 12px 32px rgba(0,0,0,.18);font-size:12.5px;border:1px solid transparent;pointer-events:auto;-webkit-app-region:no-drag;app-region:no-drag}
         .dpg-banner *{pointer-events:auto;-webkit-app-region:no-drag;app-region:no-drag}
         .dpg-banner.info{background:#eff6ff;color:#1e3a8a;border-color:#93c5fd}
         .dpg-banner.warn{background:#fffbeb;color:#92400e;border-color:#fcd34d}
         .dpg-banner.danger{background:#fef2f2;color:#991b1b;border-color:#fca5a5}
         .dpg-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:#3b82f6;margin-left:3px}
         .dpg-list-dot{display:inline-block;width:8px;height:8px;border-radius:50%;flex:none;margin-left:6px;box-sizing:border-box}
-        .dpg-list-dot.green{background:#10b981;opacity:.75}
+        .dpg-list-dot.green{background:#10b981;opacity:.8}
         .dpg-list-dot.amber{background:#f59e0b;box-shadow:0 0 0 3px rgba(245,158,11,.22)}
         .dpg-list-dot.red{background:#ef4444;box-shadow:0 0 0 3px rgba(239,68,68,.24)}
+        @media (prefers-color-scheme: dark){
+          .dpg-badge.amber{color:#fcd34d}
+          .dpg-badge.red{color:#fca5a5}
+          .dpg-badge.green{color:#6ee7b7}
+          .dpg-badge.blue{color:#93c5fd}
+          .dpg-code-tag{background:rgba(96,165,250,.15);color:#93c5fd}
+          .dpg-filter-btn.active{color:#93c5fd}
+          .dpg-btn.soft-active{color:#93c5fd}
+        }
         /* 修复 DSH 插件页顶栏标签过多时横向溢出遮挡右侧工具栏按钮的问题 */
         [class*="pageTabs"]:has([role="tablist"]){overflow-x:auto!important;max-width:100%!important;min-width:0!important;scrollbar-width:none}
         [class*="pageTabs"]:has([role="tablist"])::-webkit-scrollbar{display:none}
@@ -517,7 +570,7 @@ window.__ModuleLoader__.load({
       const [briefText, setBriefText] = useState('')
       const [ghMode, setGhMode] = useState('browser') // 'browser' | 'token'
       const [ghToken, setGhToken] = useState('')
-      const [ghRepo, setGhRepo] = useState('dsh-my-plugins')
+      const [ghRepo, setGhRepo] = useState('dsh-plugin-config')
       const [deviceFlow, setDeviceFlow] = useState(null)
       const [deviceOpened, setDeviceOpened] = useState(false)
       const [exactSpec, setExactSpec] = useState('')
@@ -528,6 +581,25 @@ window.__ModuleLoader__.load({
       const [showImportHelp, setShowImportHelp] = useState(false)
       const fileInputRef = useRef(null)
       const [restoreJob, setRestoreJob] = useState(null)
+
+      // ===== v0.5 环境快照云同步抽屉状态（默认全收起） =====
+      const [snapDrawer, setSnapDrawer] = useState(null) // null | 'push' | 'pull' | 'scope'
+      const [pushPreview, setPushPreview] = useState(null)
+      const [pushNote, setPushNote] = useState('')
+      const [pullHistory, setPullHistory] = useState([])
+      const [selectedCommitSha, setSelectedCommitSha] = useState('')
+      const [pullPreview, setPullPreview] = useState(null)
+      const [conflictChoices, setConflictChoices] = useState({})
+      const [customPathMap, setCustomPathMap] = useState({})
+      const [snapRestoreJob, setSnapRestoreJob] = useState(null)
+      const [showAddRule, setShowAddRule] = useState(false)
+      const [newRuleName, setNewRuleName] = useState('')
+      const [newRulePath, setNewRulePath] = useState('')
+      const [newRuleMode, setNewRuleMode] = useState('scripts-config')
+      const [newRuleInclude, setNewRuleInclude] = useState('.py, .js, .json, .yml, .ps1, .bat, .ini')
+      const [newRuleExclude, setNewRuleExclude] = useState('.log, .gguf, engine, __pycache__')
+      const [dirPreview, setDirPreview] = useState(null)
+      const [showMoreTools, setShowMoreTools] = useState(false)
 
       // 浏览器 OAuth 设备码授权：在打开浏览器后自动后台轮询，用户在网页点完确认即自动完成绑定
       useEffect(() => {
@@ -583,6 +655,22 @@ window.__ModuleLoader__.load({
         }, 1500)
         return () => clearInterval(id)
       }, [restoreJob?.running])
+
+      useEffect(() => {
+        if (!snapRestoreJob || !snapRestoreJob.running) return
+        const id = setInterval(async () => {
+          try {
+            const st = await apiCall('GET', '/snapshot/restore-status')
+            setSnapRestoreJob(st)
+            if (!st.running) {
+              clearInterval(id)
+              await refreshState()
+              if (st.summary) setNotice(st.summary)
+            }
+          } catch { /* ignore */ }
+        }, 1200)
+        return () => clearInterval(id)
+      }, [snapRestoreJob?.running])
 
       const runRecheck = useCallback(async () => {
         setBusy(true); setNotice('')
@@ -893,89 +981,634 @@ window.__ModuleLoader__.load({
         } catch (e) { setNotice(e.message) } finally { setBusy(false) }
       }
 
+      // ===== v0.5 环境快照交互处理 =====
+      const snapSummary = state.snapshot || {
+        config: { includeCore: true, includePluginData: false, extraPaths: [] },
+        totalFiles: 0,
+        totalBytes: 0,
+        customRuleCount: 0,
+        customRulesMeta: [],
+        pausedCount: 0,
+        changedCount: 0,
+        hasBaseline: false,
+        rescueCommand: null,
+      }
+      const snapCfg = snapSummary.config || { includeCore: true, includePluginData: false, extraPaths: [] }
+
+      const openSnapDrawer = async target => {
+        if (snapDrawer === target) {
+          setSnapDrawer(null)
+          return
+        }
+        setSnapDrawer(target)
+        setNotice('')
+        if (target === 'push') {
+          setBusy(true)
+          try {
+            const r = await apiCall('POST', '/snapshot/push-preview', {})
+            setPushPreview(r)
+          } catch (e) { setNotice(`生成推送预览失败：${e.message}`) } finally { setBusy(false) }
+        } else if (target === 'pull') {
+          setBusy(true)
+          try {
+            const [hist, preview] = await Promise.all([
+              apiCall('GET', '/snapshot/history').catch(() => ({ commits: [] })),
+              apiCall('POST', '/snapshot/pull-preview', { commitSha: selectedCommitSha || null }),
+            ])
+            setPullHistory(hist.commits || [])
+            setPullPreview(preview)
+            const initChoices = {}
+            for (const c of preview.patchConflicts || []) initChoices[c.key] = c.chosen || 'remote'
+            setConflictChoices(initChoices)
+            const initMap = {}
+            for (const m of preview.customMappings || []) {
+              if (m.enabledByDefault && m.suggestedPath) initMap[m.id] = m.suggestedPath
+            }
+            setCustomPathMap(initMap)
+          } catch (e) {
+            setPullPreview(null)
+            setNotice(e.message)
+          } finally { setBusy(false) }
+        }
+      }
+
+      const handleSelectHistoryCommit = async sha => {
+        setSelectedCommitSha(sha)
+        setBusy(true); setNotice('')
+        try {
+          const preview = await apiCall('POST', '/snapshot/pull-preview', { commitSha: sha || null })
+          setPullPreview(preview)
+          const initChoices = {}
+          for (const c of preview.patchConflicts || []) initChoices[c.key] = c.chosen || 'remote'
+          setConflictChoices(initChoices)
+          const initMap = {}
+          for (const m of preview.customMappings || []) {
+            if (m.enabledByDefault && m.suggestedPath) initMap[m.id] = m.suggestedPath
+          }
+          setCustomPathMap(initMap)
+        } catch (e) { setNotice(`切换历史存档失败：${e.message}`) } finally { setBusy(false) }
+      }
+
+      const handleSaveSnapConfig = async nextCfg => {
+        setBusy(true); setNotice('')
+        try {
+          await apiCall('POST', '/snapshot/config', nextCfg)
+          await refreshState()
+        } catch (e) { setNotice(`保存备份范围失败：${e.message}`) } finally { setBusy(false) }
+      }
+
+      const handlePreviewNewDir = async (overridePath = null) => {
+        const targetPath = String(overridePath !== null ? overridePath : newRulePath).trim()
+        if (!targetPath) return setNotice('请先填写或选择本机文件夹路径')
+        setBusy(true); setNotice('')
+        try {
+          const payload = {
+            name: newRuleName.trim() || targetPath.split(/[\\/]/).filter(Boolean).pop() || '自定义目录',
+            rootPath: targetPath,
+            mode: newRuleMode,
+            includeExts: newRuleMode === 'custom' ? newRuleInclude.split(/[,，\s]+/).filter(Boolean) : [],
+            excludeNames: newRuleMode === 'custom' ? newRuleExclude.split(/[,，\s]+/).filter(Boolean) : [],
+          }
+          const r = await apiCall('POST', '/snapshot/preview-dir', payload)
+          setDirPreview(r)
+          if (!r.ok && r.error) setNotice(r.error)
+        } catch (e) { setNotice(`扫描目录失败：${e.message}`) } finally { setBusy(false) }
+      }
+
+      const handlePickNewRuleDir = async () => {
+        setBusy(true); setNotice('')
+        try {
+          const r = await apiCall('POST', '/snapshot/pick-directory', {
+            initialPath: newRulePath.trim(),
+            title: '选择要加入快照备份的本地文件夹',
+          })
+          if (r && !r.cancelled && r.path) {
+            setNewRulePath(r.path)
+            if (!newRuleName.trim()) {
+              const base = r.path.split(/[\\/]/).filter(Boolean).pop()
+              if (base) setNewRuleName(base)
+            }
+            // 选完文件夹后自动执行一次扫描预览，所见即所得
+            await handlePreviewNewDir(r.path)
+          }
+        } catch (e) {
+          setNotice(`打开文件夹选择框失败：${e.message}`)
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      const handlePickRestoreTargetDir = async (ruleId, currentPath) => {
+        setBusy(true); setNotice('')
+        try {
+          const r = await apiCall('POST', '/snapshot/pick-directory', {
+            initialPath: currentPath || '',
+            title: '选择恢复到本机的目标文件夹',
+          })
+          if (r && !r.cancelled && r.path) {
+            setCustomPathMap(prev => ({ ...prev, [ruleId]: r.path }))
+          }
+        } catch (e) {
+          setNotice(`打开文件夹选择框失败：${e.message}`)
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      const handleAddCustomRule = async () => {
+        if (!newRulePath.trim()) return setNotice('请先填写本机目录或文件路径')
+        const nextRule = {
+          name: newRuleName.trim() || newRulePath.trim().split(/[\\/]/).filter(Boolean).pop() || '自定义目录',
+          rootPath: newRulePath.trim(),
+          mode: newRuleMode,
+          includeExts: newRuleMode === 'custom' ? newRuleInclude.split(/[,，\s]+/).filter(Boolean) : [],
+          excludeNames: newRuleMode === 'custom' ? newRuleExclude.split(/[,，\s]+/).filter(Boolean) : [],
+        }
+        const nextCfg = {
+          ...snapCfg,
+          extraPaths: [...(snapCfg.extraPaths || []), nextRule],
+        }
+        await handleSaveSnapConfig(nextCfg)
+        setNewRuleName(''); setNewRulePath(''); setDirPreview(null); setShowAddRule(false)
+        setNotice(`已添加自定义目录「${nextRule.name}」，推送时会自动纳入快照。`)
+      }
+
+      const handleRemoveCustomRule = async id => {
+        const nextCfg = {
+          ...snapCfg,
+          extraPaths: (snapCfg.extraPaths || []).filter(r => r.id !== id),
+        }
+        await handleSaveSnapConfig(nextCfg)
+        setNotice('已将该目录移出备份范围（不删除本地文件）。')
+      }
+
+      const handleSnapshotPush = async () => {
+        setBusy(true); setNotice('')
+        try {
+          const r = await apiCall('POST', '/snapshot/push', { message: pushNote })
+          setPushNote('')
+          setPushPreview(null)
+          setSnapDrawer(null)
+          await refreshState()
+          setNotice(`推送成功！已生成单个原子存档 #${r.shortSha}（上传 ${r.uploadedCount} 个变化文件，复用 ${r.reusedCount} 个，已同步更新 plugins.md）。`)
+        } catch (e) { setNotice(`推送失败：${e.message}`) } finally { setBusy(false) }
+      }
+
+      const handleSnapshotRestore = async () => {
+        setBusy(true); setNotice('')
+        try {
+          const job = await apiCall('POST', '/snapshot/restore', {
+            commitSha: selectedCommitSha || pullPreview?.commitSha || null,
+            conflictResolutions: conflictChoices,
+            customPathMap,
+            installMissing: true,
+            includePluginData: true,
+          })
+          setSnapRestoreJob(job)
+          setNotice('已开始 4 步恢复流程（写前已自动本机留底备份）…')
+        } catch (e) { setNotice(`启动恢复失败：${e.message}`) } finally { setBusy(false) }
+      }
+
+      const fmtKB = bytes => bytes >= 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${bytes || 0} B`
+      const shortDeclared = raw => {
+        const s = String(raw || '').trim()
+        if (!s) return ''
+        if (s.length <= 24) return s
+        if (s.startsWith('engines.dsh:')) return '多版本范围限定'
+        return `${s.slice(0, 22)}…`
+      }
+      const compactReason = p => {
+        const r = String(p?.reason || '')
+        // 把冗长的 engines.dsh 区间串收进 tooltip，表格行保持清爽易扫读
+        return r.replace(/（要求\s+[^）]{24,}）/, '（版本声明过旧）')
+      }
+
       return h('div', { className: 'dpg-wrap' },
-        // 1. 自检状态卡
-        h('div', { className: `dpg-card ${scOk ? 'green' : 'red'}` },
-          h('div', { className: 'dpg-row' },
-            h('div', null,
-              h('strong', null, scOk
-                ? `✅ 兼容管家自检正常（DSH ${state.lastDshVersion || '未知'} · 无版本限制）`
-                : '🚨 兼容管家自检失败（已锁定全部配置写入）'
-              ),
-              h('div', { style: { fontSize: '12px', opacity: 0.85, marginTop: '3px' } },
-                scOk
-                  ? `上次体检：${state.lastRunAt ? new Date(state.lastRunAt).toLocaleString() : '刚刚'} · 预设异常：${(state.presets || []).length} 个 · 模式：${state.settings?.autoFix === true ? '启动时自动应用修复' : '只读体检（不改写 DSH 配置）'}`
-                  : (state.selfCheck?.failed || []).map(f => f.message).join('；')
-              ),
-              h('div', { style: { fontSize: '12px', opacity: 0.8, marginTop: '4px' } },
-                (state.appliedThisRun === false && (state.pendingFixes || 0) > 0)
-                  ? `⚠ 发现 ${state.pendingFixes} 项待应用的修复（写入 compatibility.json / 从 package.json 的 dsh.profile.bundles 启用或暂停插件），尚未改动任何配置。`
-                  : '只读体检只读取 DSH 运行时（app.asar 或 resources/app）、profile 配置与 node_modules；只有你点击「应用修复」或打开下方开关后才会写入，写前自动备份 .bak-plugin-guard。'
+        // 1. 极简健康状态条（翡翠绿左色条 + 矢量圆勾，去掉卡通 emoji）
+        h('div', { className: `dpg-strip ${scOk ? 'green-accent' : 'red-accent'}` },
+          h('div', { className: 'dpg-strip-head' },
+            h('div', { className: 'dpg-strip-left' },
+              h('span', { className: `dpg-check-circle ${scOk ? '' : 'err'}` }, scOk ? '✓' : '!'),
+              h('div', { style: { minWidth: 0 } },
+                h('div', { className: 'dpg-strip-title' }, scOk
+                  ? `兼容管家运行正常 · DSH ${state.lastDshVersion || '未知'}`
+                  : '兼容管家自检失败（已锁定全部配置写入）'
+                ),
+                h('div', { className: 'dpg-strip-sub' },
+                  scOk
+                    ? ((state.appliedThisRun === false && (state.pendingFixes || 0) > 0)
+                      ? `发现 ${state.pendingFixes} 项待应用修复，尚未改写配置（点击右侧「应用修复」生效）`
+                      : `当前为${state.settings?.autoFix === true ? '自动应用修复' : '只读体检'}（改配置前自动留底备份） · 预设异常 ${(state.presets || []).length} 个`)
+                    : (state.selfCheck?.failed || []).map(f => f.message).join('；')
+                )
               )
             ),
             h('div', { className: 'dpg-actions' },
               !scOk
-                ? h('button', { className: 'dpg-btn danger sm', onClick: () => handleOpenBrief('__self__') }, '📋 复制给 AI 修复本插件')
+                ? h('button', { className: 'dpg-btn danger sm', onClick: () => handleOpenBrief('__self__') }, '复制给 AI 修复')
                 : null,
               (scOk && (state.pendingFixes || 0) > 0)
-                ? h('button', { className: 'dpg-btn primary sm', disabled: busy, onClick: runApply }, `✅ 应用修复 (${state.pendingFixes})`)
+                ? h('button', { className: 'dpg-btn primary sm', disabled: busy, onClick: runApply }, `应用修复 (${state.pendingFixes})`)
                 : null,
               state.pendingRestart
-                ? h('button', { className: 'dpg-btn primary sm', disabled: busy, onClick: handleRestart }, '⚡ 立即重启生效')
+                ? h('button', { className: 'dpg-btn primary sm', disabled: busy, onClick: handleRestart }, '立即重启生效')
                 : null,
-              h('button', { className: 'dpg-btn sm', disabled: busy, onClick: runRecheck }, '↻ 重新体检')
+              h('label', { style: { fontSize: '12.5px', display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer', color: 'var(--dsw-alias-label-secondary, #475569)' } },
+                h('input', {
+                  type: 'checkbox',
+                  checked: state.settings?.autoFix === true,
+                  disabled: busy || !scOk,
+                  onChange: handleToggleAutoFix,
+                }),
+                '自动修复'
+              ),
+              h('button', { className: 'dpg-btn sm', disabled: busy, onClick: runRecheck }, '↻ 重新体检'),
+              h('button', {
+                className: 'dpg-btn ghost sm',
+                title: '在浏览器打开 GitHub 仓库主页（Autner/dsh-compat-keeper）',
+                onClick: () => handleOpenGithubUrl(REPO_URL),
+              }, '★ Star')
             )
-          ),
-          h('div', { className: 'dpg-row', style: { marginTop: '8px' } },
-            h('label', { style: { fontSize: '12px', display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer' } },
-              h('input', {
-                type: 'checkbox',
-                checked: state.settings?.autoFix === true,
-                disabled: busy || !scOk,
-                onChange: handleToggleAutoFix,
-              }),
-              '启动时自动应用修复（开启后启动体检会自动写入 compatibility.json / package.json；默认关闭）'
-            ),
-            h('button', {
-              className: 'dpg-btn star sm',
-              title: '在浏览器打开 GitHub 仓库主页（Autner/dsh-compat-keeper）',
-              onClick: () => handleOpenGithubUrl(REPO_URL),
-            }, '★ 觉得好用？点个 Star')
           )
         ),
 
-        // 2. GitHub 私有仓库同步 plugins.md
-        h('div', { className: 'dpg-card' },
-          h('div', { className: 'dpg-row' },
-            h('div', null,
-              h('strong', null, '🐙 GitHub 插件清单云同步'),
-              h('div', { style: { fontSize: '12px', opacity: 0.8, marginTop: '2px' } },
+        // 2. 极简 GitHub 环境快照（平时两行，点按钮才展开抽屉）
+        h('div', { className: 'dpg-strip blue-accent' },
+          h('div', { className: 'dpg-strip-head' },
+            h('div', { style: { minWidth: 0, flex: 1 } },
+              h('div', { className: 'dpg-strip-title' },
+                h('span', null, 'GitHub 环境快照'),
                 gh.connected
-                  ? `已授权账号 ${gh.login} · 私有仓库 ${gh.repo}${gh.lastPushedAt ? ` · 上次推送：${new Date(gh.lastPushedAt).toLocaleString()}` : ''}`
-                  : '将本机已启用插件清单（plugins.md）同步到你 GitHub 账号下的私有仓库（仅自己可见），方便换机一键恢复。'
+                  ? (snapSummary.changedCount > 0 || gh.hasUnsyncedChanges
+                    ? h('span', { className: 'dpg-badge amber' }, h('span', { className: 'dpg-sdot amber' }), `${snapSummary.changedCount || 1} 处改动待推送`)
+                    : h('span', { className: 'dpg-badge green' }, h('span', { className: 'dpg-sdot green' }), '已与云端同步'))
+                  : null
+              ),
+              h('div', { className: 'dpg-strip-sub' },
+                gh.connected
+                  ? [
+                      '私有仓库 ',
+                      h('code', { key: 'repo', className: 'dpg-code-tag' }, gh.repo),
+                      ` · 含插件启停、设置、技能${snapSummary.customRuleCount > 0 ? `与 ${snapSummary.customRuleCount} 个自定义目录` : ''}（不传登录密钥）`,
+                    ]
+                  : '将插件启停顺序、DSH 设置、技能与自定义目录同步到你自己的 GitHub 私有仓库（不上传登录密钥），方便换电脑复原。'
               )
             ),
             h('div', { className: 'dpg-actions' },
               !gh.connected
-                ? h('button', { className: 'dpg-btn primary sm', onClick: () => setPanel(panel === 'github' ? null : 'github') }, '授权登录 GitHub')
+                ? [
+                    h('button', { key: 'auth', className: 'dpg-btn primary sm', onClick: () => setPanel(panel === 'github' ? null : 'github') }, '授权登录 GitHub'),
+                    h('button', { key: 'scope0', className: `dpg-btn sm ${snapDrawer === 'scope' ? 'soft-active' : ''}`, onClick: () => openSnapDrawer('scope') }, '⚙ 备份范围'),
+                  ]
                 : [
-                    h('button', { key: 'push', className: 'dpg-btn primary sm', disabled: busy, onClick: handleGhPush },
-                      '⬆ 推送 plugins.md',
-                      gh.hasUnsyncedChanges ? h('span', { className: 'dpg-dot', title: '有未推送的插件变更' }) : null
-                    ),
-                    h('button', { key: 'pull', className: 'dpg-btn sm', disabled: busy, onClick: handleGhPull }, '⬇ 拉取云端清单'),
+                    h('button', { key: 'spush', className: 'dpg-btn primary sm', disabled: busy, onClick: () => openSnapDrawer('push') }, '⬆ 推送'),
+                    h('button', { key: 'spull', className: `dpg-btn sm ${snapDrawer === 'pull' ? 'soft-active' : ''}`, disabled: busy, onClick: () => openSnapDrawer('pull') }, '⬇ 恢复'),
+                    h('button', { key: 'sscope', className: `dpg-btn sm ${snapDrawer === 'scope' ? 'soft-active' : ''}`, disabled: busy, onClick: () => openSnapDrawer('scope') }, '⚙ 备份范围'),
                     h('button', {
                       key: 'out',
-                      className: 'dpg-btn sm',
-                      onClick: async () => { await apiCall('POST', '/github/disconnect'); await refreshState(); setNotice('已退出 GitHub 授权') },
-                    }, '退出授权'),
+                      className: 'dpg-btn ghost sm',
+                      onClick: async () => { await apiCall('POST', '/github/disconnect'); setSnapDrawer(null); await refreshState(); setNotice('已退出 GitHub 授权') },
+                    }, '退出'),
                   ]
             )
-          )
+          ),
+
+          // ===== 抽屉 A：备份范围（默认收起） =====
+          snapDrawer === 'scope' ? h('div', { className: 'dpg-drawer' },
+            h('div', { className: 'dpg-row' },
+              h('div', null,
+                h('strong', null, '设置要备份的内容'),
+                h('div', { style: { fontSize: '11.5px', opacity: 0.75, marginTop: '2px' } }, '自动排除所有登录 Token、API Key、SSH 私钥、.npmrc、聊天记录与大模型权重')
+              ),
+              h('button', { className: 'dpg-btn sm', onClick: () => setSnapDrawer(null) }, '收起 ✕')
+            ),
+            h('div', { className: 'dpg-list' },
+              h('label', { className: 'dpg-list-row', style: { cursor: 'pointer' } },
+                h('div', { style: { display: 'flex', alignItems: 'flex-start', gap: '8px' } },
+                  h('input', {
+                    type: 'checkbox',
+                    checked: snapCfg.includeCore !== false,
+                    disabled: busy,
+                    onChange: e => handleSaveSnapConfig({ ...snapCfg, includeCore: e.target.checked }),
+                    style: { marginTop: '3px' },
+                  }),
+                  h('div', null,
+                    h('div', { style: { fontWeight: 600 } }, '插件与配置（核心必选）'),
+                    h('div', { style: { fontSize: '11.5px', opacity: 0.75 } }, `插件清单、${snapSummary.pausedCount || 0} 个停用状态与加载顺序、cordis.patch.yml、跨版放行与个人技能库 (~/.agents/skills)`)
+                  )
+                ),
+                h('span', { className: 'dpg-badge blue' }, '核心')
+              ),
+              h('label', { className: 'dpg-list-row', style: { cursor: 'pointer' } },
+                h('div', { style: { display: 'flex', alignItems: 'flex-start', gap: '8px' } },
+                  h('input', {
+                    type: 'checkbox',
+                    checked: snapCfg.includePluginData === true,
+                    disabled: busy,
+                    onChange: e => handleSaveSnapConfig({ ...snapCfg, includePluginData: e.target.checked }),
+                    style: { marginTop: '3px' },
+                  }),
+                  h('div', null,
+                    h('div', { style: { fontWeight: 600 } }, '插件记忆与工作区记录（可选）'),
+                    h('div', { style: { fontSize: '11.5px', opacity: 0.75 } }, '包含 Purge 调优参数、工作区列表（workspace.json）与 Mnemon 长期记忆文档')
+                  )
+                ),
+                h('span', { className: 'dpg-badge green' }, '可选')
+              )
+            ),
+            h('div', { className: 'dpg-row', style: { marginTop: '2px' } },
+              h('div', null,
+                h('strong', null, '自定义本地目录（免写代码，跨电脑自动换路径）'),
+                h('div', { style: { fontSize: '11.5px', opacity: 0.75 } }, '把放在 DSH 目录之外的脚本或本地小插件（如本地模型代理与联网开关）一并同步')
+              ),
+              h('button', { className: 'dpg-btn sm', onClick: () => { setShowAddRule(v => !v); setDirPreview(null) } }, showAddRule ? '取消添加' : '＋ 添加目录')
+            ),
+            (snapCfg.extraPaths || []).length > 0
+              ? h('div', { className: 'dpg-list' },
+                  (snapCfg.extraPaths || []).map(rule => {
+                    const meta = (snapSummary.customRulesMeta || []).find(m => m.id === rule.id)
+                    const modeLabel = rule.mode === 'all-small' ? '全部小文件' : rule.mode === 'custom' ? '自定义后缀' : '仅脚本与配置'
+                    return h('div', { key: rule.id, className: 'dpg-list-row' },
+                      h('div', { style: { minWidth: 0, flex: 1 } },
+                        h('div', { style: { fontWeight: 600 } },
+                          rule.name,
+                          h('span', { className: 'dpg-badge blue', style: { marginLeft: '6px', fontSize: '10.5px' } }, modeLabel),
+                          meta ? h('span', { style: { marginLeft: '8px', fontSize: '11.5px', fontWeight: 400, opacity: 0.75 } },
+                            meta.exists ? `${meta.fileCount} 个文件 (${fmtKB(meta.totalBytes)})` : '⚠ 路径不存在'
+                          ) : null
+                        ),
+                        h('div', { style: { fontSize: '11.5px', opacity: 0.7, fontFamily: 'ui-monospace,Consolas,monospace', wordBreak: 'break-all' } }, rule.rootPath)
+                      ),
+                      h('button', { className: 'dpg-btn danger sm', disabled: busy, onClick: () => handleRemoveCustomRule(rule.id) }, '移除')
+                    )
+                  })
+                )
+              : h('div', { style: { fontSize: '12px', opacity: 0.7 } }, '暂未添加自定义目录。点击右上角「＋ 添加目录」即可添加。'),
+            showAddRule ? h('div', { className: 'dpg-card', style: { marginBottom: 0, display: 'flex', flexDirection: 'column', gap: '10px' } },
+              h('div', { className: 'dpg-grid-2' },
+                h('div', null,
+                  h('div', { style: { fontSize: '11.5px', opacity: 0.8, marginBottom: '4px' } }, '名称（方便自己识别）'),
+                  h('input', { className: 'dpg-input', placeholder: '例如：本地模型配置与联网开关', value: newRuleName, onChange: e => setNewRuleName(e.target.value) })
+                ),
+                h('div', null,
+                  h('div', { style: { fontSize: '11.5px', opacity: 0.8, marginBottom: '4px' } }, '本机文件夹或文件路径'),
+                  h('div', { style: { display: 'flex', gap: '6px', alignItems: 'center' } },
+                    h('input', {
+                      className: 'dpg-input',
+                      style: { flex: 1, minWidth: 0 },
+                      placeholder: '点击右侧选择文件夹，或输入路径如 D:\\Uncensored_Models',
+                      value: newRulePath,
+                      onChange: e => { setNewRulePath(e.target.value); setDirPreview(null) },
+                    }),
+                    h('button', {
+                      type: 'button',
+                      className: 'dpg-btn sm',
+                      disabled: busy,
+                      onClick: handlePickNewRuleDir,
+                    }, '选择文件夹')
+                  )
+                )
+              ),
+              h('div', { className: 'dpg-grid-3' },
+                [
+                  { id: 'scripts-config', title: '仅脚本与配置（推荐）', desc: '只收脚本/配置文本，自动跳过大模型与日志' },
+                  { id: 'all-small', title: '全部小文件', desc: '小于 1 MB 的非敏感文本文件全收' },
+                  { id: 'custom', title: '自定义后缀', desc: '手动填写包含与排除项' },
+                ].map(opt =>
+                  h('label', { key: opt.id, className: `dpg-radio-card ${newRuleMode === opt.id ? 'selected' : ''}` },
+                    h('input', { type: 'radio', name: 'dpg-rule-mode', checked: newRuleMode === opt.id, onChange: () => { setNewRuleMode(opt.id); setDirPreview(null) }, style: { marginTop: '2px' } }),
+                    h('div', null,
+                      h('div', { style: { fontWeight: 600 } }, opt.title),
+                      h('div', { style: { fontSize: '11px', opacity: 0.75, marginTop: '2px' } }, opt.desc)
+                    )
+                  )
+                )
+              ),
+              newRuleMode === 'custom' ? h('div', { className: 'dpg-grid-2' },
+                h('div', null,
+                  h('div', { style: { fontSize: '11.5px', opacity: 0.8, marginBottom: '4px' } }, '仅包含后缀（逗号隔开）'),
+                  h('input', { className: 'dpg-input', value: newRuleInclude, onChange: e => setNewRuleInclude(e.target.value) })
+                ),
+                h('div', null,
+                  h('div', { style: { fontSize: '11.5px', opacity: 0.8, marginBottom: '4px' } }, '额外排除目录/后缀'),
+                  h('input', { className: 'dpg-input', value: newRuleExclude, onChange: e => setNewRuleExclude(e.target.value) })
+                )
+              ) : null,
+              dirPreview ? h('div', { style: { fontSize: '12px', padding: '8px 10px', borderRadius: '7px', background: 'rgba(59,130,246,.08)' } },
+                dirPreview.ok
+                  ? `🔍 扫描预览：将备份 ${dirPreview.fileCount} 个文件（${fmtKB(dirPreview.totalBytes)}），自动跳过 ${dirPreview.skippedCount} 个大文件/日志。` +
+                    (dirPreview.sampleFiles?.length ? ` 示例：${dirPreview.sampleFiles.slice(0, 4).map(f => f.rel).join('、')}` : '')
+                  : `⚠ ${dirPreview.error}`
+              ) : null,
+              h('div', { className: 'dpg-row' },
+                h('button', { className: 'dpg-btn sm', disabled: busy || !newRulePath.trim(), onClick: () => handlePreviewNewDir() }, '预览扫描结果'),
+                h('div', { className: 'dpg-actions' },
+                  h('button', { className: 'dpg-btn sm', onClick: () => { setShowAddRule(false); setDirPreview(null) } }, '取消'),
+                  h('button', { className: 'dpg-btn primary sm', disabled: busy || !newRulePath.trim(), onClick: handleAddCustomRule }, '保存目录')
+                )
+              )
+            ) : null
+          ) : null,
+
+          // ===== 抽屉 B：推送前安检与预览（默认收起） =====
+          snapDrawer === 'push' ? h('div', { className: 'dpg-drawer' },
+            h('div', { className: 'dpg-row' },
+              h('div', null,
+                h('strong', null, '推送前确认（1 次原子存档）'),
+                h('div', { style: { fontSize: '11.5px', opacity: 0.75, marginTop: '2px' } }, '自动兼容 Windows 系统代理，并同步更新根目录 plugins.md')
+              ),
+              h('button', { className: 'dpg-btn sm', onClick: () => setSnapDrawer(null) }, '收起 ✕')
+            ),
+            !pushPreview
+              ? h('div', { style: { fontSize: '12px', opacity: 0.75 } }, '正在扫描待同步文件并执行零凭据安检…')
+              : [
+                  pushPreview.blockedBySecrets
+                    ? h('div', { key: 'sec-bad', className: 'dpg-card red', style: { marginBottom: 0 } },
+                        h('strong', null, `🚨 已拦截推送：检测到 ${pushPreview.secretFindings.length} 处疑似明文密钥`),
+                        h('ul', { style: { margin: '6px 0 0', paddingLeft: '18px', fontSize: '11.5px', lineHeight: 1.6 } },
+                          pushPreview.secretFindings.slice(0, 10).map((f, idx) =>
+                            h('li', { key: idx }, `${f.path}${f.line ? ` 第 ${f.line} 行` : ''} — ${f.kind}（片段 ${f.excerpt}）`)
+                          )
+                        )
+                      )
+                    : h('div', { key: 'sec-ok', className: 'dpg-card green', style: { marginBottom: 0, padding: '9px 12px', fontSize: '12px' } },
+                        `🛡 零凭据安检通过：已扫描 ${pushPreview.totalFiles} 个文件（共 ${fmtKB(pushPreview.totalBytes)}），未检出明文密钥，本机路径已转为跨机通用格式。`
+                      ),
+                  h('div', { key: 'diff-box', className: 'dpg-list' },
+                    h('div', { className: 'dpg-list-row', style: { fontWeight: 600, fontSize: '12px' } },
+                      h('span', null, `本次变更：${pushPreview.changedFiles.length} 个文件（另有 ${pushPreview.unchangedCount} 个未变文件将直接复用云端缓存）`),
+                      h('span', { style: { opacity: 0.7, fontWeight: 400 } }, `停用插件记录：${pushPreview.pausedPlugins?.length || 0} 个`)
+                    ),
+                    ...pushPreview.changedFiles.slice(0, 15).map((f, idx) =>
+                      h('div', { key: idx, className: 'dpg-list-row' },
+                        h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 } },
+                          h('span', { className: `dpg-badge ${f.kind === 'added' ? 'green' : 'amber'}` }, f.kind === 'added' ? '新增' : '修改'),
+                          h('span', { style: { fontFamily: 'ui-monospace,Consolas,monospace', fontSize: '12px', wordBreak: 'break-all' } }, f.path)
+                        ),
+                        h('span', { style: { fontSize: '11.5px', opacity: 0.7 } }, fmtKB(f.size))
+                      )
+                    )
+                  ),
+                  h('div', { key: 'push-go', style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } },
+                    h('input', {
+                      className: 'dpg-input',
+                      style: { flex: 1, minWidth: '220px' },
+                      placeholder: '可选：给这次存档写句备注（如：清理冗余插件并开启工具箱模式）',
+                      value: pushNote,
+                      onChange: e => setPushNote(e.target.value),
+                    }),
+                    h('button', {
+                      className: 'dpg-btn primary',
+                      disabled: busy || pushPreview.blockedBySecrets || pushPreview.overSizeLimit,
+                      onClick: handleSnapshotPush,
+                    }, busy ? '正在原子推送…' : '🚀 确认推送')
+                  ),
+                ]
+          ) : null,
+
+          // ===== 抽屉 C：换机恢复 & 历史回滚（默认收起） =====
+          snapDrawer === 'pull' ? h('div', { className: 'dpg-drawer' },
+            h('div', { className: 'dpg-row' },
+              h('div', null,
+                h('strong', null, '从云端恢复工作台'),
+                h('div', { style: { fontSize: '11.5px', opacity: 0.75, marginTop: '2px' } }, '写前自动在本机留底备份；cordis.patch.yml 按插件块无损合并')
+              ),
+              h('div', { className: 'dpg-actions' },
+                pullHistory.length > 0
+                  ? h('select', {
+                      className: 'dpg-input',
+                      style: { width: 'auto', padding: '4px 8px', fontSize: '12px' },
+                      value: selectedCommitSha,
+                      disabled: busy,
+                      onChange: e => handleSelectHistoryCommit(e.target.value),
+                    },
+                      pullHistory.map((c, idx) =>
+                        h('option', { key: c.sha, value: idx === 0 ? '' : c.sha },
+                          `${idx === 0 ? '最新' : '历史'} #${c.shortSha} · ${c.date ? new Date(c.date).toLocaleString() : ''}${c.message ? ` · ${c.message.slice(0, 26)}` : ''}`
+                        )
+                      )
+                    )
+                  : null,
+                h('button', { className: 'dpg-btn sm', onClick: () => setSnapDrawer(null) }, '收起 ✕')
+              )
+            ),
+            !pullPreview
+              ? h('div', { style: { fontSize: '12px', opacity: 0.78 } },
+                  busy ? '正在从 GitHub 私有仓库拉取最新快照…' : '尚未拉取到新版环境快照（若仓库中只有旧版 plugins.md，可用下方「📄 清单查看 / 导出」或先在旧电脑推送一次新版快照）。'
+                )
+              : [
+                  h('div', { key: 'p-sum', style: { fontSize: '12px', opacity: 0.88 } },
+                    `存档 #${pullPreview.shortSha}（DSH ${pullPreview.remoteMeta?.dshVersion || '?'}）：` +
+                    `待补装插件 ${pullPreview.missingPlugins?.length || 0} 个 · ` +
+                    `停用插件 ${pullPreview.pausedPlugins?.length || 0} 个 · ` +
+                    `自动无损合并配置块 ${pullPreview.patchAutoMergedCount || 0} 处 · ` +
+                    `待裁决冲突 ${pullPreview.patchConflicts?.length || 0} 处`
+                  ),
+                  (pullPreview.patchConflicts || []).length > 0
+                    ? h('div', { key: 'p-cf', className: 'dpg-card amber', style: { marginBottom: 0, display: 'flex', flexDirection: 'column', gap: '8px' } },
+                        h('strong', { style: { fontSize: '12px' } }, `⚡ 发现 ${pullPreview.patchConflicts.length} 处配置块冲突，请选留哪边：`),
+                        ...pullPreview.patchConflicts.map(cf =>
+                          h('div', { key: cf.key, style: { fontSize: '12px', paddingTop: '6px', borderTop: '1px dashed rgba(180,83,9,.28)' } },
+                            h('div', { style: { fontWeight: 600, marginBottom: '4px' } }, `配置块：${cf.label}`),
+                            h('div', { style: { display: 'flex', gap: '14px', flexWrap: 'wrap' } },
+                              h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '5px', cursor: 'pointer' } },
+                                h('input', {
+                                  type: 'radio',
+                                  name: `cf-${cf.key}`,
+                                  checked: conflictChoices[cf.key] === 'local',
+                                  onChange: () => setConflictChoices(prev => ({ ...prev, [cf.key]: 'local' })),
+                                }),
+                                '保留本机配置'
+                              ),
+                              h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '5px', cursor: 'pointer' } },
+                                h('input', {
+                                  type: 'radio',
+                                  name: `cf-${cf.key}`,
+                                  checked: conflictChoices[cf.key] !== 'local',
+                                  onChange: () => setConflictChoices(prev => ({ ...prev, [cf.key]: 'remote' })),
+                                }),
+                                '采用云端存档'
+                              )
+                            )
+                          )
+                        )
+                      )
+                    : null,
+                  (pullPreview.customMappings || []).length > 0
+                    ? h('div', { key: 'p-map', className: 'dpg-list' },
+                        ...pullPreview.customMappings.map(m =>
+                          h('div', { key: m.id, className: 'dpg-list-row' },
+                            h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px', fontWeight: 600, fontSize: '12px' } },
+                              h('input', {
+                                type: 'checkbox',
+                                checked: Boolean(customPathMap[m.id]),
+                                onChange: e => {
+                                  const checked = e.target.checked
+                                  setCustomPathMap(prev => {
+                                    const next = { ...prev }
+                                    if (checked) next[m.id] = m.suggestedPath || ''
+                                    else delete next[m.id]
+                                    return next
+                                  })
+                                },
+                              }),
+                              `${m.name} (${m.fileCount} 文件)`
+                            ),
+                            h('div', { style: { display: 'flex', gap: '6px', alignItems: 'center', flex: 1, maxWidth: '420px', minWidth: '220px' } },
+                              h('input', {
+                                className: 'dpg-input',
+                                style: { flex: 1, minWidth: 0, fontFamily: 'ui-monospace,Consolas,monospace', fontSize: '11.5px' },
+                                placeholder: '留空则跳过该目录',
+                                value: customPathMap[m.id] || '',
+                                onChange: e => setCustomPathMap(prev => ({ ...prev, [m.id]: e.target.value })),
+                              }),
+                              h('button', {
+                                type: 'button',
+                                className: 'dpg-btn sm',
+                                disabled: busy,
+                                onClick: () => handlePickRestoreTargetDir(m.id, customPathMap[m.id] || m.suggestedPath || ''),
+                              }, '浏览')
+                            )
+                          )
+                        )
+                      )
+                    : null,
+                  snapRestoreJob
+                    ? h('div', { key: 'p-prog', style: { display: 'flex', flexDirection: 'column', gap: '8px' } },
+                        h('div', { style: { fontSize: '12px', fontWeight: 600 } }, snapRestoreJob.running ? snapRestoreJob.stepLabel : (snapRestoreJob.summary || '恢复结束')),
+                        h('div', { className: 'dpg-steps' },
+                          ['① 本机留底', '② 补装缺失插件', '③ 还原启停与设置', '④ 兼容体检放行'].map((lbl, idx) =>
+                            h('div', { key: idx, className: `dpg-step ${snapRestoreJob.step > idx + 1 || (!snapRestoreJob.running && !snapRestoreJob.error && snapRestoreJob.step >= idx + 1) ? 'done' : ''}` }, lbl)
+                          )
+                        )
+                      )
+                    : null,
+                  h('div', { key: 'p-act', className: 'dpg-row' },
+                    h('button', {
+                      className: 'dpg-btn sm',
+                      onClick: async () => {
+                        const cmd = pullPreview.rescueCommand || snapSummary.rescueCommand || 'node ~/.dsh/plugin-guard/rescue.mjs'
+                        await copyToClipboard(cmd)
+                        setNotice(`已复制离线应急自救命令：${cmd}`)
+                      },
+                    }, '🆘 复制白屏离线自救命令'),
+                    h('div', { className: 'dpg-actions' },
+                      h('button', {
+                        className: 'dpg-btn primary',
+                        disabled: busy || snapRestoreJob?.running || !scOk,
+                        onClick: handleSnapshotRestore,
+                      }, snapRestoreJob?.running ? '正在执行恢复…' : '🚀 执行 4 步一键恢复')
+                    )
+                  ),
+                ]
+          ) : null
         ),
 
-        // 提示条
-        notice ? h('div', { className: 'dpg-card amber', style: { padding: '9px 13px' } }, notice) : null,
+        // 可关闭的轻量提示条
+        notice ? h('div', { className: 'dpg-notice-bar' },
+          h('span', null, notice),
+          h('button', { className: 'dpg-btn ghost sm', onClick: () => setNotice('') }, '✕')
+        ) : null,
 
         // 折叠操作面板：GitHub 双方式授权 / plugins.md / 即时安装指定新版 / AI 简报
         panel === 'github' ? h('div', { className: 'dpg-card' },
@@ -997,7 +1630,7 @@ window.__ModuleLoader__.load({
             h('input', {
               className: 'dpg-input',
               style: { maxWidth: '300px' },
-              placeholder: '默认 dsh-my-plugins',
+              placeholder: '默认 dsh-plugin-config',
               value: ghRepo,
               onChange: e => setGhRepo(e.target.value),
             })
@@ -1081,7 +1714,7 @@ window.__ModuleLoader__.load({
               )
             : h('div', null,
                 h('div', { style: { fontSize: '12px', opacity: 0.85, marginBottom: '8px' } },
-                  '粘贴 GitHub Personal Access Token（首次连接需创建私有库，请用带 repo scope 的 classic token；若已手动建好私有库 dsh-my-plugins，也可用仅授权该库 Contents 读写的 fine-grained token。Token 只保存在本机 ~/.dsh/plugin-guard/github-auth.json，仅用于 api.github.com）：'
+                  '粘贴 GitHub Personal Access Token（首次连接需创建私有库，请用带 repo scope 的 classic token；若已手动建好私有库 dsh-plugin-config，也可用仅授权该库 Contents 读写的 fine-grained token。Token 只保存在本机 ~/.dsh/plugin-guard/github-auth.json，仅用于 api.github.com）：'
                 ),
                 h('div', { style: { display: 'flex', gap: '8px', marginBottom: '10px' } },
                   h('input', {
@@ -1311,27 +1944,11 @@ window.__ModuleLoader__.load({
           h('div', { className: 'dpg-pre' }, briefText)
         ) : null,
 
-        // 3. 三色筛选与快捷按钮
-        h('div', { className: 'dpg-row', style: { marginBottom: '12px' } },
-          h('div', { className: 'dpg-actions' },
-            h('button', { className: `dpg-kpi ${filter === 'all' ? 'active' : ''}`, onClick: () => setFilter('all') }, `全部 (${counts.all})`),
-            h('button', { className: `dpg-kpi ${filter === 'red' ? 'active' : ''}`, onClick: () => setFilter('red') }, `🔴 异常 / 已暂停 (${counts.red})`),
-            h('button', { className: `dpg-kpi ${filter === 'bridged' ? 'active' : ''}`, onClick: () => setFilter('bridged') }, `🟡 跨版放行 (${counts.bridged})`),
-            h('button', { className: `dpg-kpi ${filter === 'native' ? 'active' : ''}`, onClick: () => setFilter('native') }, `🟢 原生兼容 (${counts.native})`)
-          ),
-          h('div', { className: 'dpg-actions' },
-            h('button', { className: 'dpg-btn primary sm', disabled: busy || restoreJob?.running, onClick: handleCheckUpdates }, '🔍 检查跨版更新'),
-            h('button', { className: 'dpg-btn sm', onClick: () => setPanel(panel === 'import' ? null : 'import') }, '📂 导入本地清单'),
-            h('button', { className: 'dpg-btn sm', onClick: () => { setPulledInfo(null); setPanel(panel === 'pluginsMd' ? null : 'pluginsMd') } }, '📄 清单查看 / 导出'),
-            h('button', { className: 'dpg-btn sm', onClick: () => setPanel(panel === 'exact' ? null : 'exact') }, '⚡ 即时安装指定新版')
-          )
-        ),
-
-        // 跨版更新提示条与实时进度条（独立显示在列表上方）
+        // 跨版更新提示条与实时进度条
         updatablePlugins.length > 0 ? h('div', { className: 'dpg-card amber' },
           h('div', { className: 'dpg-row' },
             h('div', null,
-              h('strong', null, `⬆ 发现 ${updatablePlugins.length} 个插件有新版本${crossBlockedUpdates.length > 0 ? `（其中 ${crossBlockedUpdates.length} 个因版本声明过旧被官方更新器拦截）` : ''}`),
+              h('strong', null, `发现 ${updatablePlugins.length} 个插件有新版本${crossBlockedUpdates.length > 0 ? `（其中 ${crossBlockedUpdates.length} 个因版本声明过旧被官方更新器拦截）` : ''}`),
               h('div', { style: { fontSize: '12px', opacity: 0.85, marginTop: '2px' } },
                 updatablePlugins.map(p => `${p.id} ${p.version} → ${p.availableUpdate.latest}`).join(' · ')
               )
@@ -1341,7 +1958,7 @@ window.__ModuleLoader__.load({
                 className: 'dpg-btn primary sm',
                 disabled: busy || restoreJob?.running || !scOk,
                 onClick: handleUpdateAllCross,
-              }, restoreJob?.running ? `⏳ 更新中 (${restoreJob.done}/${restoreJob.total})…` : `⬆ 一键跨版更新全部 (${updatablePlugins.length})`)
+              }, restoreJob?.running ? `更新中 (${restoreJob.done}/${restoreJob.total})…` : `一键跨版更新全部 (${updatablePlugins.length})`)
             )
           )
         ) : null,
@@ -1353,7 +1970,7 @@ window.__ModuleLoader__.load({
               : (restoreJob.summary || '任务已完成')
             ),
             !restoreJob.running && restoreJob.succeeded?.length > 0
-              ? h('button', { className: 'dpg-btn primary sm', onClick: handleRestart }, '⚡ 立即重启生效')
+              ? h('button', { className: 'dpg-btn primary sm', onClick: handleRestart }, '立即重启生效')
               : null
           ),
           restoreJob.failed?.length > 0
@@ -1363,100 +1980,147 @@ window.__ModuleLoader__.load({
             : null
         ) : null,
 
-        // 4. 插件三色总览表
-        h('table', { className: 'dpg-table' },
-          h('thead', null,
-            h('tr', null,
-              h('th', { style: { width: '115px' } }, '状态标记'),
-              h('th', { style: { width: '250px' } }, '插件名称 / 版本'),
-              h('th', null, '体检结果与说明'),
-              h('th', { style: { width: '235px', textAlign: 'right' } }, '操作')
+        // 3. 统一卡片容器：单行工具栏（三色筛选 + 检查更新 + 更多工具下拉） + 清爽插件表
+        h('div', { className: 'dpg-plugins-card' },
+          h('div', { className: 'dpg-plugins-toolbar' },
+            h('div', { className: 'dpg-filter-group' },
+              h('button', { className: `dpg-filter-btn ${filter === 'all' ? 'active' : ''}`, onClick: () => setFilter('all') }, `全部 ${counts.all}`),
+              h('button', { className: `dpg-filter-btn ${filter === 'red' ? 'active' : ''}`, onClick: () => setFilter('red') },
+                h('span', { className: 'dpg-sdot red' }), `异常 / 已暂停 ${counts.red}`
+              ),
+              h('button', { className: `dpg-filter-btn ${filter === 'bridged' ? 'active' : ''}`, onClick: () => setFilter('bridged') },
+                h('span', { className: 'dpg-sdot amber' }), `跨版放行 ${counts.bridged}`
+              ),
+              h('button', { className: `dpg-filter-btn ${filter === 'native' ? 'active' : ''}`, onClick: () => setFilter('native') },
+                h('span', { className: 'dpg-sdot green' }), `原生兼容 ${counts.native}`
+              )
+            ),
+            h('div', { className: 'dpg-actions' },
+              h('button', { className: 'dpg-btn sm', disabled: busy || restoreJob?.running, onClick: handleCheckUpdates }, '↻ 检查更新'),
+              h('div', { className: 'dpg-menu-wrap' },
+                h('button', {
+                  className: `dpg-btn sm ${showMoreTools ? 'soft-active' : ''}`,
+                  onClick: () => setShowMoreTools(v => !v),
+                }, '更多工具 ▾'),
+                showMoreTools ? h('div', { className: 'dpg-menu-pop' },
+                  h('button', {
+                    className: 'dpg-menu-item',
+                    onClick: () => { setShowMoreTools(false); setPanel(panel === 'import' ? null : 'import') },
+                  }, '导入本地清单 (.md / .json)'),
+                  h('button', {
+                    className: 'dpg-menu-item',
+                    onClick: () => { setShowMoreTools(false); setPulledInfo(null); setPanel(panel === 'pluginsMd' ? null : 'pluginsMd') },
+                  }, '查看 / 导出 plugins.md'),
+                  h('button', {
+                    className: 'dpg-menu-item',
+                    onClick: () => { setShowMoreTools(false); setPanel(panel === 'exact' ? null : 'exact') },
+                  }, '即时安装指定精确版本')
+                ) : null
+              )
             )
           ),
-          h('tbody', null,
-            rows.map(p =>
-              h('tr', { key: p.id },
-                h('td', null,
-                  p.status === 'paused'
-                    ? h('span', { className: 'dpg-badge red' }, '🔴 已暂停')
-                    : p.status === 'issue'
-                    ? h('span', { className: 'dpg-badge red' }, p.issueKind === 'pending-deps' ? '🔴 等待依赖' : '🔴 启动异常')
-                    : p.status === 'bridged'
-                    ? h('span', { className: 'dpg-badge amber' }, '🟡 跨版放行')
-                    : h('span', { className: 'dpg-badge green' }, '🟢 原生兼容')
-                ),
-                h('td', null,
-                  h('div', {
-                    style: { fontWeight: 600, cursor: openPackage ? 'pointer' : 'default' },
-                    onClick: () => { if (typeof openPackage === 'function') openPackage(p.id) },
-                  }, p.id),
-                  h('div', { style: { fontSize: '11.5px', opacity: 0.72 } },
-                    `v${p.version} · ${p.declared}`,
-                    p.availableUpdate
-                      ? h('span', { className: 'dpg-badge blue', style: { marginLeft: '6px', padding: '0 6px', fontSize: '10.5px' } }, `⬆ v${p.availableUpdate.latest}`)
-                      : null
-                  )
-                ),
-                h('td', null,
-                  h('div', null, p.reason),
-                  p.availableUpdate
-                    ? h('div', { style: { fontSize: '11.5px', color: '#1d4ed8', marginTop: '3px' } },
-                        `新版 v${p.availableUpdate.latest}（${p.availableUpdate.declared}${p.availableUpdate.blockedByOfficial ? ' · 官方已拦截，可跨版更新' : ''}）`
+          h('div', { className: 'dpg-table-scroll' },
+            h('table', { className: 'dpg-table' },
+              h('thead', null,
+                h('tr', null,
+                  h('th', { style: { width: '124px' } }, '状态'),
+                  h('th', { style: { width: '270px' } }, '插件'),
+                  h('th', null, '说明'),
+                  h('th', { style: { width: '185px', textAlign: 'right' } }, '操作')
+                )
+              ),
+              h('tbody', null,
+                rows.map(p =>
+                  h('tr', { key: p.id },
+                    h('td', null,
+                      p.status === 'paused'
+                        ? h('span', { className: 'dpg-badge red' }, h('span', { className: 'dpg-sdot red' }), '已暂停')
+                        : p.status === 'issue'
+                        ? h('span', { className: 'dpg-badge red' }, h('span', { className: 'dpg-sdot red' }), p.issueKind === 'pending-deps' ? '等待依赖' : '启动异常')
+                        : p.status === 'bridged'
+                        ? h('span', { className: 'dpg-badge amber' }, h('span', { className: 'dpg-sdot amber' }), '跨版放行')
+                        : h('span', { className: 'dpg-badge green' }, h('span', { className: 'dpg-sdot green' }), '原生兼容')
+                    ),
+                    h('td', null,
+                      h('div', {
+                        style: { fontWeight: 600, cursor: openPackage ? 'pointer' : 'default' },
+                        onClick: () => { if (typeof openPackage === 'function') openPackage(p.id) },
+                      }, p.id),
+                      h('div', {
+                        style: { fontSize: '12px', color: 'var(--dsw-alias-label-secondary, #64748b)', marginTop: '2px' },
+                        title: p.declared || '',
+                      },
+                        `v${p.version}${p.declared ? ` · ${shortDeclared(p.declared)}` : ''}`,
+                        p.availableUpdate
+                          ? h('span', { className: 'dpg-badge blue', style: { marginLeft: '6px', padding: '1px 7px', fontSize: '11px' } }, `⬆ v${p.availableUpdate.latest}`)
+                          : null
                       )
-                    : null,
-                  p.runtimeErrorCount > 0
-                    ? h('div', { style: { fontSize: '11.5px', color: '#dc2626', marginTop: '3px' } }, `黑匣子记录 ${p.runtimeErrorCount} 次运行报错：${p.lastRuntimeError}`)
-                    : null
-                ),
-                h('td', { style: { textAlign: 'right' } },
-                  h('div', { className: 'dpg-actions', style: { justifyContent: 'flex-end' } },
-                    !scOk
-                      ? h('span', { style: { fontSize: '11.5px', opacity: 0.6 } }, '自检锁定')
-                      : [
-                          p.availableUpdate
-                            ? h('button', {
-                                key: 'u',
-                                className: 'dpg-btn primary sm',
-                                disabled: busy || restoreJob?.running,
-                                onClick: () => handleUpdateOne(p.id, p.availableUpdate.latest, false),
-                              }, p.availableUpdate.blockedByOfficial ? `跨版更新` : `更新`)
-                            : null,
-                          p.previousVersion
-                            ? h('span', { key: 'rb', className: 'dpg-split' },
-                                h('button', {
-                                  className: 'dpg-btn amber sm',
-                                  disabled: busy || restoreJob?.running,
-                                  onClick: () => handleUpdateOne(p.id, p.previousVersion, true),
-                                }, `↩ v${p.previousVersion}`),
-                                h('button', {
-                                  className: 'dpg-btn amber sm',
-                                  disabled: busy || restoreJob?.running,
-                                  title: '确认不需要回退，移除此按钮并清理回退记录',
-                                  'aria-label': `清理 ${p.id} 的回退记录`,
-                                  onClick: () => handleDismissRollback(p.id),
-                                }, '×')
-                              )
-                            : null,
-                          ...(p.status === 'paused'
-                            ? [
-                                h('button', { key: 'r', className: 'dpg-btn sm', disabled: busy, onClick: () => handleResume(p.id) }, '恢复'),
-                                h('button', { key: 'a', className: 'dpg-btn sm', onClick: () => handleOpenBrief(p.id) }, 'AI 诊断'),
-                              ]
-                            : p.status === 'issue'
-                            ? [
-                                h('button', { key: 'p', className: 'dpg-btn danger sm', disabled: busy, onClick: () => handlePause(p.id) }, '暂停'),
-                                h('button', { key: 'a', className: 'dpg-btn primary sm', onClick: () => handleOpenBrief(p.id) }, 'AI 诊断'),
-                              ]
-                            : p.status === 'bridged'
-                            ? [
-                                h('button', { key: 'p', className: 'dpg-btn amber sm', disabled: busy, onClick: () => handlePause(p.id) }, '暂停'),
-                                h('button', { key: 'a', className: 'dpg-btn sm', onClick: () => handleOpenBrief(p.id) }, '诊断'),
-                              ]
-                            : (!p.availableUpdate && !p.previousVersion
-                              ? [h('span', { key: 'ok', style: { fontSize: '11.5px', opacity: 0.55 } }, '正常')]
-                              : [])
-                          ),
-                        ]
+                    ),
+                    h('td', { style: { color: 'var(--dsw-alias-label-secondary, #475569)' }, title: p.reason || '' },
+                      h('div', null, compactReason(p)),
+                      p.availableUpdate
+                        ? h('div', { style: { fontSize: '12px', color: '#1d4ed8', marginTop: '3px' } },
+                            `新版 v${p.availableUpdate.latest}（${shortDeclared(p.availableUpdate.declared)}${p.availableUpdate.blockedByOfficial ? ' · 可跨版更新' : ''}）`
+                          )
+                        : null,
+                      p.runtimeErrorCount > 0
+                        ? h('div', { style: { fontSize: '12px', color: '#dc2626', marginTop: '3px' } }, `运行报错 ${p.runtimeErrorCount} 次：${p.lastRuntimeError}`)
+                        : null
+                    ),
+                    h('td', { style: { textAlign: 'right' } },
+                      h('div', { className: 'dpg-actions', style: { justifyContent: 'flex-end' } },
+                        !scOk
+                          ? h('span', { style: { fontSize: '12px', opacity: 0.6 } }, '自检锁定')
+                          : [
+                              p.availableUpdate
+                                ? h('button', {
+                                    key: 'u',
+                                    className: 'dpg-btn primary sm',
+                                    disabled: busy || restoreJob?.running,
+                                    onClick: () => handleUpdateOne(p.id, p.availableUpdate.latest, false),
+                                  }, p.availableUpdate.blockedByOfficial ? '跨版更新' : '更新')
+                                : null,
+                              p.previousVersion
+                                ? h('span', { key: 'rb', className: 'dpg-split' },
+                                    h('button', {
+                                      className: 'dpg-btn amber sm',
+                                      disabled: busy || restoreJob?.running,
+                                      onClick: () => handleUpdateOne(p.id, p.previousVersion, true),
+                                    }, `↩ v${p.previousVersion}`),
+                                    h('button', {
+                                      className: 'dpg-btn amber sm',
+                                      disabled: busy || restoreJob?.running,
+                                      title: '确认不需要回退，移除此按钮并清理回退记录',
+                                      'aria-label': `清理 ${p.id} 的回退记录`,
+                                      onClick: () => handleDismissRollback(p.id),
+                                    }, '×')
+                                  )
+                                : null,
+                              ...(p.status === 'paused'
+                                ? [
+                                    h('button', { key: 'r', className: 'dpg-btn primary sm', disabled: busy, onClick: () => handleResume(p.id) }, '恢复'),
+                                    h('button', { key: 'a', className: 'dpg-btn ghost sm', onClick: () => handleOpenBrief(p.id) }, '诊断'),
+                                  ]
+                                : p.status === 'issue'
+                                ? [
+                                    h('button', { key: 'p', className: 'dpg-btn danger sm', disabled: busy, onClick: () => handlePause(p.id) }, '暂停'),
+                                    h('button', { key: 'a', className: 'dpg-btn primary sm', onClick: () => handleOpenBrief(p.id) }, '诊断'),
+                                  ]
+                                : p.status === 'bridged'
+                                ? [
+                                    h('button', { key: 'p', className: 'dpg-btn sm', disabled: busy, onClick: () => handlePause(p.id) }, '暂停'),
+                                    h('button', { key: 'a', className: 'dpg-btn ghost sm', onClick: () => handleOpenBrief(p.id) }, '诊断'),
+                                  ]
+                                : (!p.availableUpdate && !p.previousVersion
+                                  ? [
+                                      h('button', { key: 'p', className: 'dpg-btn sm', disabled: busy, onClick: () => handlePause(p.id) }, '暂停'),
+                                      h('button', { key: 'a', className: 'dpg-btn ghost sm', onClick: () => handleOpenBrief(p.id) }, '诊断'),
+                                    ]
+                                  : [])
+                              ),
+                            ]
+                      )
+                    )
                   )
                 )
               )
