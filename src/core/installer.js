@@ -193,6 +193,33 @@ export function getRestoreJobStatus() {
 /**
  * 仅安装缺失插件包到 node_modules + package.json dependencies（不改动 bundles 顺序，供快照恢复步骤 2 调用）
  */
+const URL_SPEC_RE = /^(?:github:|git\+https:\/\/|https:\/\/)/
+const PLUGIN_NAME_RE = /^(?:@[\w.-]+\/)?[a-z0-9][\w.-]*$/i
+
+/**
+ * 恢复前检查每个待补装插件的来源：npm 插件必须是确切版本；GitHub / 压缩包网址按存档原样安装。
+ * 任何一项不能确定原版就整体停止，不装「大概」的版本。
+ */
+export function checkRestoreSpecs(items) {
+  for (const it of items || []) {
+    if (!PLUGIN_NAME_RE.test(String(it?.name || ''))) throw Error('插件名无效，已停止自动安装：' + it?.name)
+    const spec = String(it.spec || '')
+    if (URL_SPEC_RE.test(spec)) continue
+    if (!spec.startsWith(it.name + '@') || !/^\d+\.\d+\.\d+(-[\w.-]+)?$/.test(spec.slice(it.name.length + 1))) {
+      throw Error('不能确定原版，已停止自动安装：' + it.name)
+    }
+  }
+}
+
+/** 补装后核对：npm 来源必须版本完全一致；网址来源至少要装到同名插件。 */
+export function verifyInstalledSpec(item, installedPkg) {
+  if (URL_SPEC_RE.test(String(item?.spec || ''))) {
+    if (installedPkg?.name !== item.name) throw Error('安装来源与插件名不一致')
+    return
+  }
+  if (item.name + '@' + installedPkg?.version !== item.spec) throw Error('版本不一致')
+}
+
 export async function installPluginSpecOnly({ profileDir, item }) {
   const spec = normalizeRestoreSpec(item)
   if (!spec) throw new Error('无效的插件安装源')

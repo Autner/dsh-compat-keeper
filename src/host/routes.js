@@ -3,6 +3,9 @@
  */
 import {createHash} from 'node:crypto'
 import { finishBackup, modelSubset } from '../core/snapshot.js'
+import { appendDeferredBlocks } from '../core/machine.js'
+import { digestFileContent } from '../core/sync-merge.js'
+import { checkRestoreSpecs, verifyInstalledSpec } from '../core/installer.js'
 const snapshotStamp=(snap,cfg)=>createHash('sha256').update(JSON.stringify([snap.digests,cfg,snap.manifest.installedVersions])).digest('hex')
 import fs from 'node:fs'
 import path from 'node:path'
@@ -975,6 +978,19 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
             const pluginsMd = readPluginsMdFile(guardDir)
             const prior=loadSyncBaseline(guardDir)
             if(body.stamp!==snapshotStamp(snap,cfg))throw Error('本机配置有变化，重新预览后再推送')
+            // 本机恢复时暂缓的设置块（如本机没有的本地模型接口）原样带回，避免这次推送把它们从备份里删掉
+            const patchFile=snap.files.find(f=>f.path==='snapshot/profile/cordis.patch.yml')
+            if(patchFile&&prior?.deferredPatchBlocks&&Object.keys(prior.deferredPatchBlocks).length){
+              const kept=appendDeferredBlocks(patchFile.content,prior.deferredPatchBlocks)
+              if(kept.added.length){
+                patchFile.content=kept.content
+                patchFile.size=Buffer.byteLength(kept.content)
+                const sha=digestFileContent(patchFile.path,patchFile.content)
+                snap.digests[patchFile.path]=sha
+                const entry=snap.manifest.files.find(x=>x.path===patchFile.path)
+                if(entry){entry.sha256=sha;entry.size=patchFile.size}
+              }
+            }
             const pushed = await pushSnapshotToGithub({
               expectedHead:prior?.commitSha||null,baselineFiles:prior?.files||{},
               token: auth.token,
@@ -995,6 +1011,7 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
               commitSha: pushed.commitSha,
               files: {...prior?.files,...snap.digests},
               cordisPatchBase: snap.files.find(f => f.path === 'snapshot/profile/cordis.patch.yml')?.content ?? null,
+              ...(prior?.deferredPatchBlocks ? { deferredPatchBlocks: prior.deferredPatchBlocks } : {}),
             })
             return pushed
           })
@@ -1149,16 +1166,14 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
               const pkgAction=plan.diff.actions.find(a=>a.path==='snapshot/profile/package.json')?.action
               const pkgAllowed=pkgAction==='import'||(pkgAction==='conflict' && conflictResolutions['snapshot/profile/package.json']==='remote')
               if (pkgAllowed && installMissing && plan.missingPlugins.length > 0) {
-                for(const it of plan.missingPlugins){
-                  if(!/^(?:@[\w.-]+\/)?[a-z0-9][\w.-]*$/i.test(it.name)||!it.spec?.startsWith(it.name+'@')||!/^\d+\.\d+\.\d+(-[\w.-]+)?$/.test(it.spec.slice(it.name.length+1)))throw Error('不能确定原版，已停止自动安装：'+it.name)
-                }
+                checkRestoreSpecs(plan.missingPlugins)
                 for (let idx = 0; idx < plan.missingPlugins.length; idx++) {
                   const item = plan.missingPlugins[idx]
                   snapshotRestoreJob.stepLabel = `步骤 2/4：正在安装缺失插件 (${idx + 1}/${plan.missingPlugins.length}) ${item.name}…`
                   try {
                     await installPluginSpecOnly({ profileDir, item })
                     const installed=JSON.parse(fs.readFileSync(path.join(profileDir,'node_modules',item.name,'package.json'),'utf8'))
-                    if(item.name+'@'+installed.version!==item.spec)throw Error('版本不一致')
+                    verifyInstalledSpec(item,installed)
                     snapshotRestoreJob.installed.push(item.name)
                   } catch (err) {
                     snapshotRestoreJob.failed.push({

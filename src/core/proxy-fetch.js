@@ -188,7 +188,7 @@ function upgradeToTls(tunnelSocket, target, signal) {
   })
 }
 
-function sendOverSocket(target, socket, init, signal) {
+export function sendOverSocket(target, socket, init, signal) {
   return new Promise((resolve, reject) => {
     const method = (init.method || 'GET').toUpperCase()
     const headers = { ...(init.headers || {}) }
@@ -219,7 +219,8 @@ function sendOverSocket(target, socket, init, signal) {
       path: `${target.pathname}${target.search}`,
       method,
       headers,
-      agent: false,
+      // No agent: with an agent (even agent:false) Node ignores createConnection and dials directly,
+      // silently bypassing the proxy tunnel we just opened.
       createConnection: () => socket,
     }, res => {
       const chunks = []

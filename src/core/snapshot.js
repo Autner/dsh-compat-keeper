@@ -9,12 +9,12 @@
  *   - 永久排除一切登录态、Token、API Key、SSH 私钥、.npmrc、大文件与聊天记录
  *   - 每次恢复前自动落盘 pre-restore 备份并更新独立零依赖离线救援脚本 ~/.dsh/plugin-guard/rescue.mjs
  */
-import { notice, separateTun, keepTun, skipUnmapped } from './machine.js'
+import { notice, separateTun, keepTun, splitUnmapped } from './machine.js'
 import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { inspectFilePath, MAX_SCAN_FILE_BYTES, scanSnapshotFiles } from './secret-scanner.js'
+import { inspectFilePath, MAX_SCAN_FILE_BYTES, scanSnapshotFiles, scanLocalPaths } from './secret-scanner.js'
 import { ensureDir, readJsonSafe, writeFileAtomic, writeJsonAtomic } from './storage.js'
 import {
   diffThreeWay,
@@ -579,6 +579,8 @@ export function collectLocalSnapshot({
 
   // 全量零凭据安全扫描（第二道闸）
   const secretFindings = scanSnapshotFiles(files)
+  // 本机绝对路径（用户目录、DSH 目录）不得原样上传：既泄露本机信息，也无法在新电脑使用
+  secretFindings.push(...scanLocalPaths(files, [homeDir, dshHome]))
 
   // 生成规范化 digests 与 manifest.json
   const digests = {}
@@ -764,8 +766,13 @@ export function planSnapshotRestore({
   const basePatchPortable = typeof baseline?.cordisPatchBase === 'string' ? separateTun(baseline.cordisPatchBase).clean : null
 
   let patchMerge = { autoMerged: [], conflicts: [] }
+  let deferredPatchBlocks = []
   if (remotePatchPortable !== null) {
-    patchMerge = mergeCordisPatchYml(basePatchPortable, localPatchPortable, remotePatchPortable)
+    // 预览与执行一致：依赖本机尚未选择目录的设置块（如本地模型接口）单独列为「暂缓」，不计入合并/冲突
+    const guess = Object.fromEntries(cfg.extraPaths.map(r => [r.id, r.rootPath]))
+    const split = splitUnmapped(remotePatchPortable, guess)
+    deferredPatchBlocks = split.deferred.map(d => d.key.replace(/^(?:id:|insert:)/, ''))
+    patchMerge = mergeCordisPatchYml(basePatchPortable, localPatchPortable, split.text)
   }
 
   // 3. 建议自定义目录的新电脑映射路径
@@ -794,6 +801,7 @@ export function planSnapshotRestore({
     patchAutoMergedCount: patchMerge.autoMerged.length,
     machineNotice:notice,
     hasDeferredModels:customMappings.some(r=>r.id==='uncensored-models'),
+    deferredPatchBlocks,
     oldGuard: /"win_bash"/.test(remoteFilesMap['snapshot/safety/rule.json']||'') && !/"ops_bash"/.test(remoteFilesMap['snapshot/safety/rule.json']||''),
     fileChoices: diff.actions.filter(a=>a.path!=='snapshot/profile/cordis.patch.yml' && a.action!=='skip' && a.action!=='same' && (a.action==='conflict'||a.path==='snapshot/safety/rule.json'||a.path.startsWith('snapshot/custom/')||a.path.startsWith('snapshot/plugin-data/')) && a.action!=='keep' && Object.hasOwn(remoteFilesMap,a.path)).map(a=>({key:a.path,label:a.path,chosen:null})),
     patchConflicts: patchMerge.conflicts.map(({localText,remoteText,...rest})=>rest),
@@ -853,6 +861,8 @@ export function writeRestoredSnapshotFiles({
       if(customPathMap[id]&&old&&path.resolve(old)!==path.resolve(customPathMap[id]))action='import'
     }
     if(key.startsWith('snapshot/custom/') && !customPathMap[key.split('/')[2]])return false
+    // cordis.patch.yml 总是按块合并：文件级「本机已改」时，之前暂缓、现在已选择目录的块也要能补回
+    if(key===patchKey)return true
     if(!action || action==='skip'||action==='keep'||action==='same'||conflictResolutions[key]==='local')return false
     if(key==='snapshot/safety/rule.json' && conflictResolutions[key]!=='remote')return false
     return action==='import'||key===patchKey||conflictResolutions[key]==='remote'
@@ -869,6 +879,7 @@ export function writeRestoredSnapshotFiles({
   }
   const written = []
   const skippedUnsafe = []
+  const deferredPatchBlocks = {}
 
   // 先检查所有目标自定义路径的安全性（先规划后执行，拒绝 symlink/junction 逃逸）
   const activeExtraMap = Object.create(null)
@@ -884,14 +895,22 @@ export function writeRestoredSnapshotFiles({
 
   // 1. 还原 package.json 的精确 bundles 顺序与停用状态（合并已有 dependencies）
   const remotePkgRaw = remoteFilesMap['snapshot/profile/package.json']
-  if (typeof remotePkgRaw === 'string' && !/\{\{EXTRA:/.test(decodePortableText(remotePkgRaw,{homeDir,dshHome,extraPathMap:activeExtraMap}))) {
+  const deferredDependencies = []
+  if (typeof remotePkgRaw === 'string') {
     const decodedPkgRaw = decodePortableText(remotePkgRaw, { homeDir, dshHome, extraPathMap: activeExtraMap })
     const remotePkg = JSON.parse(decodedPkgRaw)
+    // 依赖未选择目录的本地链接插件（如 link:{{EXTRA:dsh-bundle}}）逐项暂缓，而不是整份 package.json 被跳过
+    for (const [n, v] of Object.entries(remotePkg.dependencies || {})) {
+      if (!/\{\{EXTRA:/.test(String(v))) continue
+      delete remotePkg.dependencies[n]
+      deferredDependencies.push(n)
+    }
+    if (Array.isArray(remotePkg.dsh?.profile?.bundles)) remotePkg.dsh.profile.bundles = remotePkg.dsh.profile.bundles.filter(n => !deferredDependencies.includes(n))
     const localPkgPath = path.join(profileDir, 'package.json')
     const localPkg = readJsonSafe(localPkgPath, {}) || {}
     const mergedPkg = mergeProfilePackageJson(localPkg, remotePkg, {
       pausedPlugins: remoteManifest?.pausedPlugins || [],
-      remoteBundleOrder: remoteManifest?.bundleOrder || remotePkg?.dsh?.profile?.bundles || [],
+      remoteBundleOrder: (remoteManifest?.bundleOrder || remotePkg?.dsh?.profile?.bundles || []).filter(n => !deferredDependencies.includes(n)),
     })
     const provided=localPkg.dependencies||{}
     for(const n of Object.keys(mergedPkg.dependencies||{})){
@@ -899,7 +918,8 @@ export function writeRestoredSnapshotFiles({
       else mergedPkg.dependencies[n]=provided[n]
     }
     const active=localPkg.dsh?.profile?.bundles||[]
-    mergedPkg.dsh.profile.bundles=mergedPkg.dsh.profile.bundles.filter(n=>active.includes(n)||Object.hasOwn(provided,n))
+    // 官方 Bundle 随 DSH 本体提供，旧电脑启用过的（如语音输入、朗读）在新电脑也要恢复
+    mergedPkg.dsh.profile.bundles=mergedPkg.dsh.profile.bundles.filter(n=>n.startsWith('@deepseek-ai/')||active.includes(n)||Object.hasOwn(provided,n))
     stage(localPkgPath,JSON.stringify(mergedPkg,null,2)+'\n')
     written.push('profile/package.json')
   }
@@ -907,21 +927,27 @@ export function writeRestoredSnapshotFiles({
   // 2. 还原 cordis.patch.yml（按顶层 - id: 块语义合并 + 路径还原）
   const remotePatchPortable = remoteFilesMap['snapshot/profile/cordis.patch.yml']
   let finalPatchPortableForBase = null
+  let mergedPatchKeys = null
   if (typeof remotePatchPortable === 'string') {
     const localPatchPath = path.join(profileDir, 'cordis.patch.yml')
     const localPatchRaw = fs.existsSync(localPatchPath) ? fs.readFileSync(localPatchPath, 'utf8') : ''
     const replacements = buildPathReplacements({ homeDir, dshHome, extraPaths: cfg.extraPaths })
     const localPatchPortable = encodePortableText(separateTun(localPatchRaw).clean, replacements)
+    const remoteSplit = splitUnmapped(separateTun(remotePatchPortable).clean, activeExtraMap)
+    for (const d of remoteSplit.deferred) deferredPatchBlocks[d.key] = d.text
     const merged = mergeCordisPatchYml(
       baseline?.cordisPatchBase ? separateTun(baseline.cordisPatchBase).clean : null,
       localPatchPortable,
-      skipUnmapped(separateTun(remotePatchPortable).clean,activeExtraMap),
+      remoteSplit.text,
       conflictResolutions
     )
-    finalPatchPortableForBase = merged.content
+    // 新的三方基线 = 本次对齐过的云端版本（去掉本机暂缓的块），之后本机的改动才会被正确识别为「本机新改」
+    finalPatchPortableForBase = remoteSplit.text
+    mergedPatchKeys = new Set(parseCordisPatchBlocks(merged.content).rows.map(r => r.key))
     const decodedPatch = decodePortableText(merged.content, { homeDir, dshHome, extraPathMap: {...Object.fromEntries(cfg.extraPaths.map(r=>[r.id,r.rootPath])),...activeExtraMap} })
     if(!/\{\{EXTRA:/.test(decodedPatch)){
-      const final=keepTun(decodedPatch,separateTun(localPatchRaw).held)
+      const lt=separateTun(localPatchRaw)
+      const final=keepTun(decodedPatch,lt.held,lt.anchor)
       if(final!==localPatchRaw){stage(localPatchPath,final);written.push('profile/cordis.patch.yml')}
     }else skippedUnsafe.push({path:patchKey,reason:'本机路径未选择'})
   }
@@ -997,7 +1023,8 @@ export function writeRestoredSnapshotFiles({
       let result=decoded
       if(/(?:^|\/)cordis\.patch\.ya?ml$/i.test(rel)&&fs.existsSync(target)){
         if(checkSafeWriteTarget(single?path.dirname(destRoot):destRoot,target))throw Error('不安全的设置目录')
-        result=keepTun(decoded,separateTun(fs.readFileSync(target,'utf8')).held)
+        const lt=separateTun(fs.readFileSync(target,'utf8'))
+        result=keepTun(decoded,lt.held,lt.anchor)
       }
       writeTreeEntry(single?path.dirname(destRoot):destRoot,single?path.basename(destRoot):rel,result,snapPath)
     }
@@ -1042,12 +1069,16 @@ export function writeRestoredSnapshotFiles({
   }
   // 重新采集一次本机摘要作为新的三方同步基线
   const postSnap = collectLocalSnapshot({ dshHome, profileDir, guardDir, snapshotConfig: updatedConfig, homeDir })
+  // 基线记录「本次已经核对过的云端版本」。选择保留本机或自动合并的文件，之后推送时被视为本机的新修改，
+  // 而不是永远卡在「同一文件有未解决差异」。本机未映射、未恢复的模块不记入，避免以后无声覆盖。
   const nextBaseFiles = {...baseline?.files}
   for(const [p,c] of Object.entries(requestedFiles)){
-    if(conflictResolutions[p]==='local'||decisions.get(p)==='keep')continue
-    if(postSnap.digests[p] && postSnap.digests[p]===digestFileContent(p,c))nextBaseFiles[p]=postSnap.digests[p]
+    if(!p.startsWith('snapshot/')||p==='snapshot/manifest.json'||typeof c!=='string')continue
+    const rid=p.startsWith('snapshot/custom/')?p.split('/')[2]:null
+    if(rid&&!activeExtraMap[rid]&&!cfg.extraPaths.some(r=>r.id===rid))continue
+    if(p.startsWith('snapshot/plugin-data/')&&!includePluginData)continue
+    nextBaseFiles[p]=digestFileContent(p,c)
   }
-  for(const [k,a] of decisions)if(a==='same' && postSnap.digests[k])nextBaseFiles[k]=postSnap.digests[k]
   if (baseline?.files && Array.isArray(remoteManifest?.includedModules)) {
     const prevPlanDiff = diffThreeWay({
       base: baseline.files,
@@ -1066,13 +1097,16 @@ export function writeRestoredSnapshotFiles({
     version: 1,
     updatedAt: new Date().toISOString(),
     files: nextBaseFiles,
-    cordisPatchBase: nextBaseFiles[patchKey]===postSnap.digests[patchKey] && postSnap.digests[patchKey] ? finalPatchPortableForBase ?? baseline?.cordisPatchBase ?? null : baseline?.cordisPatchBase ?? null,
+    cordisPatchBase: finalPatchPortableForBase ?? baseline?.cordisPatchBase ?? null,
+    deferredPatchBlocks: Object.fromEntries(Object.entries({ ...(baseline?.deferredPatchBlocks || {}), ...deferredPatchBlocks }).filter(([k]) => !mergedPatchKeys?.has(k))),
   }
 
   return {
     backup:bak,
     written,
     skippedUnsafe,
+    deferredDependencies,
+    deferredPatchBlocks: Object.keys(deferredPatchBlocks),
     updatedConfig,
     nextBaseline,
   }

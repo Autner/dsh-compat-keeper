@@ -1508,6 +1508,7 @@ window.__ModuleLoader__.load({
                     `待裁决冲突 ${pullPreview.patchConflicts?.length || 0} 处`
                   ),
                   h('div',{className:'dpg-card amber',key:'tun-info'},pullPreview.machineNotice),
+pullPreview.deferredPatchBlocks?.length?h('div',{className:'dpg-card amber',key:'deferred-rows'},'以下设置依赖本机尚未选择的目录，本次不会恢复（云端备份保留，以后可单独补回）：'+pullPreview.deferredPatchBlocks.join('、')):null,
                   pullPreview.oldGuard?h('div',{className:'dpg-card amber'},'存档中仍是旧命令规则，建议保留本机并核对 ops_bash。'):null,
                   pullPreview.hasDeferredModels?h('label',{key:'only-models'},
                     h('input',{type:'checkbox',checked:modelsOnly,onChange:e=>setModelsOnly(e.target.checked)}),
