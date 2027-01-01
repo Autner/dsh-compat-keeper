@@ -40,11 +40,12 @@ const BLOCKED_BASENAMES = new Set([
   '.npmrc',
   '.yarnrc',
   '.yarnrc.yml',
-  // 系统与编辑器垃圾文件
+  // 系统与编辑器垃圾文件及会话级临时运行态
   '.ds_store',
   'thumbs.db',
   'desktop.ini',
   '.directory',
+  'web_mode_state.json',
 ])
 
 const BLOCKED_SUFFIXES = [
@@ -83,7 +84,7 @@ const HIGH_SIGNAL_PATTERNS = [
 ]
 
 // 环境变量引用名（如 apiKeyEnv: LOCAL_UNCENSORED_KEY）、占位符与 URL 明确放行
-const SAFE_REFERENCE_RE = /^(?:\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|<[^>]{1,40}>|your[_-].*|example[_-].*|placeholder.*|\/[\w.-]+\/[^\s]*|~\/.*|https?:\/\/[^\s?]*)$/i
+const SAFE_REFERENCE_RE = /^(?:\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|<[^>]{1,40}>|your[_-].*|example[_-].*|placeholder.*|same-origin|\/[\w.-]+\/[^\s]*|~\/.*|https?:\/\/[^\s?]*)$/i
 
 // 检查显式写死的明文凭据键值（排除 apiKeyEnv / tokenEnv 等引用字段）
 const INLINE_SECRET_RE = /(?:^|[\s,{])(?:"|')?([A-Za-z0-9_-]*(?:api[_-]?key|access[_-]?key|secret|token|password|passwd|credential)[A-Za-z0-9_-]*)(?:"|')?\s*[:=]\s*(?:"([^"]{10,})"|'([^']{10,})'|([^\s,}#\[{(][^\s,}#]{11,}))/i
@@ -121,8 +122,8 @@ export function inspectFilePath(relPath) {
     if (lower === '.npmrc' || lower === '.yarnrc' || lower === '.yarnrc.yml') {
       return { blocked: true, category: 'machine', reason: `跳过包管理器配置 (${base}：可能含令牌或本机 store-dir 路径)` }
     }
-    if (lower === '.ds_store' || lower === 'thumbs.db' || lower === 'desktop.ini' || lower === '.directory') {
-      return { blocked: true, category: 'junk', reason: `跳过系统垃圾文件 (${base})` }
+    if (lower === '.ds_store' || lower === 'thumbs.db' || lower === 'desktop.ini' || lower === '.directory' || lower === 'web_mode_state.json') {
+      return { blocked: true, category: 'junk', reason: `跳过系统或会话临时文件 (${base})` }
     }
     return { blocked: true, category: 'secret', reason: `永久排除敏感凭据文件 (${base})` }
   }

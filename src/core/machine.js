@@ -73,16 +73,20 @@ export function parseLlmProviders(llmBlockText) {
   const providers = []
   let provHeaderIdx = -1
   let provHeaderIndent = -1
+  let inlineEmptyProviders = false
 
   for (let i = 0; i < lines.length; i++) {
-    const m = /^(\s+)providers:\s*(#.*)?$/.exec(lines[i])
+    const m = /^(\s+)providers:\s*(\{\s*\}\s*)?(#.*)?$/.exec(lines[i])
     if (m) {
       provHeaderIdx = i
       provHeaderIndent = m[1].length
+      inlineEmptyProviders = Boolean(m[2])
       break
     }
   }
-  if (provHeaderIdx < 0) return { providers, provHeaderIdx, provHeaderIndent, lines }
+  if (provHeaderIdx < 0 || inlineEmptyProviders) {
+    return { providers, provHeaderIdx, provHeaderIndent, inlineEmptyProviders, lines }
+  }
 
   let i = provHeaderIdx + 1
   while (i < lines.length) {
@@ -102,28 +106,40 @@ export function parseLlmProviders(llmBlockText) {
       if (indentOf(next) <= pIndent) break
       end++
     }
-    while (end > start + 1 && !lines[end - 1].trim()) end--
+    // 尾部空行与夹在两个提供方之间的顶部注释不归入上一个提供方，防止合并/拆分时注释串位
+    while (end > start + 1 && (!lines[end - 1].trim() || (isComment(lines[end - 1]) && indentOf(lines[end - 1]) <= pIndent))) {
+      end--
+    }
     providers.push({ id, start, end, indent: pIndent, text: lines.slice(start, end).join('\n') })
     i = end
   }
-  return { providers, provHeaderIdx, provHeaderIndent, lines }
+  return { providers, provHeaderIdx, provHeaderIndent, inlineEmptyProviders, lines }
 }
 
 /**
  * 从 `- id: llm-pi-ai` 块中移除指定的 providerId 集合，返回 { remainingBlock, removed }。
- * 若该块里不再剩任何提供方，remainingBlock 为 null（整块移除）。
+ * 若该块里不再剩任何提供方且 config 下无其他平级键，remainingBlock 为 null（整块移除）。
  */
 export function splitLlmBlockByProviders(llmBlockText, removeIds) {
   const target = new Set(removeIds || [])
   if (!target.size) return { remainingBlock: llmBlockText, removed: [] }
-  const { providers, lines } = parseLlmProviders(llmBlockText)
+  const { providers, provHeaderIdx, provHeaderIndent, lines } = parseLlmProviders(llmBlockText)
   if (!providers.length) return { remainingBlock: llmBlockText, removed: [] }
 
   const removed = providers.filter(p => target.has(p.id))
   if (!removed.length) return { remainingBlock: llmBlockText, removed: [] }
   if (removed.length === providers.length) {
+    // 检查 config: 下是否还有除 providers: 以外的平级设置键（如 timeout 等）
+    const dropRanges = [[provHeaderIdx, providers[providers.length - 1].end]]
+    const restLines = lines.filter((_, idx) => !dropRanges.some(([s, e]) => idx >= s && idx < e))
+    const hasOtherConfigKeys = restLines.some((l, idx) => {
+      if (idx === 0 || !l.trim() || isComment(l)) return false
+      if (/^\s*(?:id|name|disabled):\s/.test(l)) return false
+      if (/^\s+config:\s*(#.*)?$/.test(l)) return false
+      return indentOf(l) >= provHeaderIndent
+    })
     return {
-      remainingBlock: null,
+      remainingBlock: hasOtherConfigKeys ? restLines.join('\n') : null,
       removed: removed.map(p => ({ id: p.id, snippet: p.text })),
     }
   }
@@ -147,13 +163,24 @@ export function wrapProviderAsLlmBlock(providerSnippet) {
  * 将单个 provider 子块合并进已有的 `- id: llm-pi-ai` 块（同 id 替换，不存在则追加）。
  */
 export function mergeProviderIntoLlmBlock(localLlmBlockText, providerId, providerSnippet) {
-  const { providers, provHeaderIdx, lines } = parseLlmProviders(localLlmBlockText)
+  const { providers, provHeaderIdx, provHeaderIndent, inlineEmptyProviders, lines } = parseLlmProviders(localLlmBlockText)
+  const newLines = providerSnippet.split('\n')
   if (provHeaderIdx < 0) {
+    const cfgIdx = lines.findIndex(l => /^\s+config:\s*(#.*)?$/.test(l))
+    if (cfgIdx >= 0) {
+      const cfgIndent = ' '.repeat(indentOf(lines[cfgIdx]) + 2)
+      const out = [...lines.slice(0, cfgIdx + 1), `${cfgIndent}providers:`, ...newLines, ...lines.slice(cfgIdx + 1)]
+      return out.join('\n')
+    }
     const base = localLlmBlockText.replace(/\n+$/, '')
     return `${base}\n  config:\n    providers:\n${providerSnippet}`
   }
+  if (inlineEmptyProviders) {
+    const headerPrefix = `${' '.repeat(provHeaderIndent)}providers:`
+    const out = [...lines.slice(0, provHeaderIdx), headerPrefix, ...newLines, ...lines.slice(provHeaderIdx + 1)]
+    return out.join('\n')
+  }
   const existing = providers.find(p => p.id === providerId)
-  const newLines = providerSnippet.split('\n')
   if (existing) {
     const out = [...lines.slice(0, existing.start), ...newLines, ...lines.slice(existing.end)]
     return out.join('\n')

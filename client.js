@@ -112,6 +112,7 @@ window.__ModuleLoader__.load({
         .dpg-list-dot.green{background:#10b981;opacity:.8}
         .dpg-list-dot.amber{background:#f59e0b;box-shadow:0 0 0 3px rgba(245,158,11,.22)}
         .dpg-list-dot.red{background:#ef4444;box-shadow:0 0 0 3px rgba(239,68,68,.24)}
+        .dpg-list-dot.gray{background:#94a3b8;opacity:.75}
         @media (prefers-color-scheme: dark){
           .dpg-badge.amber{color:#fcd34d}
           .dpg-badge.red{color:#fca5a5}
@@ -213,11 +214,19 @@ window.__ModuleLoader__.load({
           continue
         }
 
-        const cls = (matched.status === 'paused' || matched.status === 'issue') ? 'red' : matched.status === 'bridged' ? 'amber' : 'green'
+        const cls = (matched.status === 'paused' || matched.status === 'issue')
+          ? 'red'
+          : matched.status === 'disabled'
+          ? 'gray'
+          : matched.status === 'bridged'
+          ? 'amber'
+          : 'green'
         const statusLabel = matched.status === 'paused'
           ? '🔴 已暂停'
           : matched.status === 'issue'
           ? (matched.issueKind === 'pending-deps' ? '🔴 等待依赖' : '🔴 启动异常')
+          : matched.status === 'disabled'
+          ? '⚪ 主动停用'
           : matched.status === 'bridged'
           ? '🟡 跨版放行'
           : '🟢 原生兼容'
@@ -413,6 +422,9 @@ window.__ModuleLoader__.load({
       if (item.status === 'issue') {
         return h('span', { className: 'dpg-badge red' }, item.issueKind === 'pending-deps' ? '🔴 等待依赖' : '🔴 启动异常')
       }
+      if (item.status === 'disabled') {
+        return h('span', { className: 'dpg-badge blue' }, '⚪ 主动停用')
+      }
       return h('span', { className: 'dpg-badge amber' }, '🟡 跨版放行')
     }
 
@@ -427,13 +439,21 @@ window.__ModuleLoader__.load({
       if (!item) return null
 
       const scFailed = state.selfCheck && state.selfCheck.ok === false
-      const cardCls = (item.status === 'paused' || item.status === 'issue') ? 'red' : item.status === 'bridged' ? 'amber' : 'green'
+      const cardCls = (item.status === 'paused' || item.status === 'issue')
+        ? 'red'
+        : item.status === 'disabled'
+        ? ''
+        : item.status === 'bridged'
+        ? 'amber'
+        : 'green'
       const heading = item.status === 'paused'
         ? '🔴 插件守护状态：已暂停（保留配置，未卸载）'
         : item.status === 'issue'
         ? (item.issueKind === 'pending-deps'
           ? '🔴 插件守护状态：卡在「等待依赖」（未实际运行）'
           : '🔴 插件守护状态：启动异常（加载失败）')
+        : item.status === 'disabled'
+        ? '⚪ 插件守护状态：主动停用（保留配置，已做静态预检）'
         : item.status === 'bridged'
         ? '🟡 插件守护状态：跨版放行中'
         : '🟢 插件守护状态：原生兼容'
@@ -451,8 +471,13 @@ window.__ModuleLoader__.load({
         setBusy(true); setMsg('')
         try {
           await apiCall('POST', '/resume', { id: item.id })
-          await refreshState()
-          setMsg('已重新体检并恢复，重启 DSH 后生效。')
+          const next = await refreshState()
+          const after = (next?.plugins || []).find(p => p.id === item.id)
+          if (after?.status === 'paused') {
+            setMsg(`体检发现该插件暂不兼容，已自动隔离暂停以保护稳定：${after.reason}`)
+          } else {
+            setMsg('已重新体检并启用，重启 DSH 后生效。')
+          }
         } catch (e) { setMsg(e.message) } finally { setBusy(false) }
       }
 
@@ -534,10 +559,10 @@ window.__ModuleLoader__.load({
         h('div', { className: 'dpg-actions' },
           scFailed
             ? h('span', { style: { fontSize: '12px', color: '#dc2626' } }, '插件守护自检未通过，已锁定修改。')
-            : item.status === 'paused'
+            : item.status === 'paused' || item.status === 'disabled'
             ? [
                 ...extraBtns,
-                h('button', { key: 'res', className: 'dpg-btn primary sm', disabled: busy, onClick: onResume }, '↻ 重新体检并恢复'),
+                h('button', { key: 'res', className: 'dpg-btn primary sm', disabled: busy, onClick: onResume }, item.status === 'disabled' ? '▶ 启用并体检' : '↻ 重新体检并恢复'),
                 h('button', { key: 'ai', className: 'dpg-btn sm', onClick: onCopyBrief }, '📋 复制给 AI 的修复诊断'),
               ]
             : item.status === 'issue'
@@ -742,8 +767,13 @@ window.__ModuleLoader__.load({
         setBusy(true); setNotice('')
         try {
           await apiCall('POST', '/resume', { id })
-          await refreshState()
-          setNotice(`已重新体检并恢复 ${id}，点击「立即重启」生效。`)
+          const next = await refreshState()
+          const after = (next?.plugins || []).find(p => p.id === id)
+          if (after?.status === 'paused') {
+            setNotice(`体检发现 ${id} 暂不兼容，已自动隔离暂停以保护稳定：${after.reason}`)
+          } else {
+            setNotice(`已重新体检并启用 ${id}，点击「立即重启」生效。`)
+          }
         } catch (e) { setNotice(e.message) } finally { setBusy(false) }
       }
 
@@ -1027,7 +1057,11 @@ window.__ModuleLoader__.load({
             setPullHistory(hist.commits || [])
             setOnlyDirectoryId('')
             setPullPreview(preview)
-            setConflictChoices({})
+            const initChoices = {}
+            for (const fc of preview.fileChoices || []) {
+              if (fc.defaultChoice) initChoices[fc.key] = fc.defaultChoice
+            }
+            setConflictChoices(initChoices)
             const initUnpinned = {}
             for (const u of preview.unpinnedPlugins || []) initUnpinned[u.name] = 'skip'
             setUnpinnedChoices(initUnpinned)
@@ -1050,7 +1084,11 @@ window.__ModuleLoader__.load({
           const preview = await apiCall('POST', '/snapshot/pull-preview', { commitSha: sha || null })
           setOnlyDirectoryId('')
           setPullPreview(preview)
-          setConflictChoices({})
+          const initChoices = {}
+          for (const fc of preview.fileChoices || []) {
+            if (fc.defaultChoice) initChoices[fc.key] = fc.defaultChoice
+          }
+          setConflictChoices(initChoices)
           const initUnpinned = {}
           for (const u of preview.unpinnedPlugins || []) initUnpinned[u.name] = 'skip'
           setUnpinnedChoices(initUnpinned)
@@ -1194,6 +1232,13 @@ window.__ModuleLoader__.load({
       }
 
       const handleSnapshotRestore = async () => {
+        for (const [dirId, dirPath] of Object.entries(customPathMap || {})) {
+          if (!String(dirPath || '').trim()) {
+            const meta = (pullPreview?.customMappings || []).find(m => m.id === dirId)
+            setNotice(`请先为已勾选的目录「${meta?.name || dirId}」填写或选择本机目标文件夹路径（或取消勾选跳过）。`)
+            return
+          }
+        }
         setBusy(true); setNotice('')
         try {
           const explicitResolutions = {}
@@ -1613,7 +1658,25 @@ pullPreview.deferredPatchBlocks?.length?h('div',{className:'dpg-card amber',key:
                       className: 'dpg-input',
                       style: { width: 'auto', padding: '4px 8px', fontSize: '12px' },
                       value: onlyDirectoryId,
-                      onChange: e => setOnlyDirectoryId(e.target.value),
+                      onChange: e => {
+                        const nextDirId = e.target.value
+                        setOnlyDirectoryId(nextDirId)
+                        if (nextDirId) {
+                          const targetMeta = (pullPreview.customMappings || []).find(m => m.id === nextDirId)
+                          setCustomPathMap(prev => (Object.prototype.hasOwnProperty.call(prev, nextDirId)
+                            ? prev
+                            : { ...prev, [nextDirId]: targetMeta?.suggestedPath || '' }))
+                          setConflictChoices(prev => {
+                            const next = { ...prev }
+                            for (const fc of pullPreview.fileChoices || []) {
+                              if (fc.key.startsWith(`snapshot/custom/${nextDirId}/`) && fc.kind !== 'remote-deleted') {
+                                next[fc.key] = 'remote'
+                              }
+                            }
+                            return next
+                          })
+                        }
+                      },
                     },
                       h('option', { value: '' }, '完整恢复（全部已选模块）'),
                       ...(pullPreview.optionalDirectories || []).map(d =>
@@ -1642,7 +1705,47 @@ pullPreview.deferredPatchBlocks?.length?h('div',{className:'dpg-card amber',key:
                   h('div',{key:'sync-tip'},'保留本机＝本次不改本机此项；明确选「保留本机」后，下次推送以本机为准，未选择的项目下次推送前需要重新核对。使用云端＝先留底再采用备份。自定义目录须另选目标；以后再补回某个目录时，可在上方「恢复范围」选「仅按目录补回」。'),
                   (pullPreview.patchConflicts.length + pullPreview.fileChoices.length) > 0
                     ? h('div', { key: 'p-cf', className: 'dpg-card amber', style: { marginBottom: 0, display: 'flex', flexDirection: 'column', gap: '8px' } },
-                        h('strong', { style: { fontSize: '12px' } }, '请确认冲突、可选文件与云端删除项（默认保留本机）：'),
+                        h('div', { className: 'dpg-row' },
+                          h('strong', { style: { fontSize: '12px' } }, '请确认冲突、可选文件与云端删除项（本地已有文件与删除项默认保留本机）：'),
+                          h('div', { className: 'dpg-actions' },
+                            h('button', {
+                              type: 'button',
+                              className: 'dpg-btn sm',
+                              onClick: () => {
+                                const visible = [...pullPreview.patchConflicts, ...pullPreview.fileChoices].filter(c => {
+                                  if (!onlyDirectoryId) return true
+                                  const dirRule = (pullPreview.customMappings || []).find(m => m.id === onlyDirectoryId)
+                                  const linkedKeys = new Set((dirRule?.linkedBlocks || []).map(k => (k.startsWith('provider:llm-pi-ai/') ? 'id:llm-pi-ai' : k)))
+                                  return c.key.startsWith(`snapshot/custom/${onlyDirectoryId}/`) || linkedKeys.has(c.key)
+                                })
+                                setConflictChoices(prev => {
+                                  const next = { ...prev }
+                                  for (const item of visible) {
+                                    if (item.kind !== 'remote-deleted') next[item.key] = 'remote'
+                                  }
+                                  return next
+                                })
+                              },
+                            }, '非删除项全选云端'),
+                            h('button', {
+                              type: 'button',
+                              className: 'dpg-btn sm',
+                              onClick: () => {
+                                const visible = [...pullPreview.patchConflicts, ...pullPreview.fileChoices].filter(c => {
+                                  if (!onlyDirectoryId) return true
+                                  const dirRule = (pullPreview.customMappings || []).find(m => m.id === onlyDirectoryId)
+                                  const linkedKeys = new Set((dirRule?.linkedBlocks || []).map(k => (k.startsWith('provider:llm-pi-ai/') ? 'id:llm-pi-ai' : k)))
+                                  return c.key.startsWith(`snapshot/custom/${onlyDirectoryId}/`) || linkedKeys.has(c.key)
+                                })
+                                setConflictChoices(prev => {
+                                  const next = { ...prev }
+                                  for (const item of visible) next[item.key] = 'local'
+                                  return next
+                                })
+                              },
+                            }, '全部保留本机')
+                          )
+                        ),
                         ...[...pullPreview.patchConflicts,...pullPreview.fileChoices].filter(c => {
                           if (!onlyDirectoryId) return true
                           const dirRule = (pullPreview.customMappings || []).find(m => m.id === onlyDirectoryId)
@@ -1692,7 +1795,7 @@ pullPreview.deferredPatchBlocks?.length?h('div',{className:'dpg-card amber',key:
                             h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px', fontWeight: 600, fontSize: '12px' } },
                               h('input', {
                                 type: 'checkbox',
-                                checked: Boolean(customPathMap[m.id]),
+                                checked: Object.prototype.hasOwnProperty.call(customPathMap, m.id),
                                 onChange: e => {
                                   const checked = e.target.checked
                                   setCustomPathMap(prev => {

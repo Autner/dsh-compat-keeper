@@ -496,12 +496,26 @@ export async function deleteSnapshotFilesFromGithub({
   }
   if (!removed.length) throw new Error('云端最新快照中不存在指定文件')
 
+  const nextFiles = [...index.values()]
+  const updatedCustomRules = Array.isArray(old.customRules)
+    ? old.customRules.map(rule => {
+        const prefix = `snapshot/custom/${rule.id}/`
+        const matched = nextFiles.filter(f => typeof f?.path === 'string' && f.path.startsWith(prefix))
+        return {
+          ...rule,
+          fileCount: matched.length,
+          totalBytes: matched.reduce((n, f) => n + Number(f.size || 0), 0),
+        }
+      })
+    : undefined
+
   const nextManifest = {
     ...old,
     capturedAt: new Date().toISOString(),
-    files: [...index.values()],
+    files: nextFiles,
     totalFiles: index.size,
-    totalBytes: [...index.values()].reduce((n, f) => n + Number(f.size || 0), 0),
+    totalBytes: nextFiles.reduce((n, f) => n + Number(f.size || 0), 0),
+    ...(updatedCustomRules ? { customRules: updatedCustomRules } : {}),
     deletedFiles: [...tombstones.values()].slice(-200),
   }
   const manifestJson = `${JSON.stringify(nextManifest, null, 2)}\n`

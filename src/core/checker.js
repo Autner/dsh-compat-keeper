@@ -983,14 +983,26 @@ const pluginResults = []
     bridged: pluginResults.filter(p => p.status === 'bridged').length,
   }
 
-  // 阶段 4 恢复后重启自检：若上次恢复后刚刚重启，检查恢复的插件是否全部健康加载
+  // 阶段 4 恢复后重启自检：若上次恢复后刚刚重启，检查恢复的插件是否全部健康加载。
+  // 注意：启动 0 秒首轮体检（inspectRuntimeFibers=false）只能看到静态错误，必须等 10 秒运行态复检
+  // （inspectRuntimeFibers=true）采集过 Cordis Fiber 状态且全部无误后，才将留底备份标为 verified 并清除待检项。
   let pendingRestoreVerification = prevState.pendingRestoreVerification || null
-  if (pendingRestoreVerification && !sameHostProcess) {
+  const restoredInDifferentProcess = pendingRestoreVerification
+    ? (pendingRestoreVerification.restoredInPid !== undefined
+      ? pendingRestoreVerification.restoredInPid !== process.pid
+      : !sameHostProcess)
+    : false
+  if (pendingRestoreVerification && restoredInDifferentProcess) {
     const failedAfterRestore = pluginResults
       .filter(p => p.status === 'issue' || (p.status === 'paused' && p.pauseKind === 'auto'))
       .map(p => ({ id: p.id, reason: p.reason }))
-    if (failedAfterRestore.length === 0) {
-      // 全部健康：给对应的离线留底备份打上 verified 标记（清理策略会保留最近一份已验证备份）
+    if (failedAfterRestore.length > 0) {
+      pendingRestoreVerification = {
+        ...pendingRestoreVerification,
+        checkedAfterRestart: true,
+        failedPlugins: failedAfterRestore,
+      }
+    } else if (inspectRuntimeFibers) {
       try {
         const metaPath = path.join(guardDir, 'backup', pendingRestoreVerification.backupId, 'backup-meta.json')
         const meta = readJsonSafe(metaPath, null)
@@ -1001,12 +1013,6 @@ const pluginResults = []
         }
       } catch { /* ignore */ }
       pendingRestoreVerification = null
-    } else {
-      pendingRestoreVerification = {
-        ...pendingRestoreVerification,
-        checkedAfterRestart: true,
-        failedPlugins: failedAfterRestore,
-      }
     }
   }
 
@@ -1119,6 +1125,8 @@ export function buildPluginBrief(state, pkgName) {
     ? '🔴 已暂停'
     : p.status === 'issue'
     ? (p.issueKind === 'pending-deps' ? '🔴 等待依赖（底层服务缺失）' : '🔴 启动异常')
+    : p.status === 'disabled'
+    ? '⚪ 主动停用'
     : p.status === 'bridged'
     ? '🟡 跨版放行'
     : '🟢 原生兼容'

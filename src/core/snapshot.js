@@ -25,6 +25,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { inspectFilePath, MAX_SCAN_FILE_BYTES, scanSnapshotFiles, scanLocalPaths } from './secret-scanner.js'
 import { ensureDir, readJsonSafe, writeFileAtomic, writeJsonAtomic } from './storage.js'
 import {
@@ -431,10 +432,13 @@ export function decodePortableText(text, { homeDir, dshHome, extraPathMap = {} }
     return norm
   }
 
-  // link: 协议与 JSON 字段通常更适合正斜杠；普通 Windows 路径跟随当前平台
+  // file:// URL、link: 协议与 JSON 字段分别使用对应合法格式；普通路径跟随当前平台分隔符
   const replaceToken = (token, targetAbs) => {
     if (!targetAbs) return
-    out=out.replaceAll(token+'{{JSON_PATH}}',()=>JSON.stringify(path.resolve(targetAbs)).slice(1,-1))
+    out = out.replaceAll(token + '{{JSON_PATH}}', () => JSON.stringify(path.resolve(targetAbs)).slice(1, -1))
+    const fileUrlBase = pathToFileURL(path.resolve(targetAbs)).href.replace(/\/$/, '')
+    const reFileUrl = new RegExp(`file:\\/\\/\\/?${escapeRegExp(token)}`, 'gi')
+    out = out.replace(reFileUrl, () => fileUrlBase)
     const reLink = new RegExp(`(link:[^\\s"']*)${escapeRegExp(token)}`, 'g')
     out = out.replace(reLink, (_, pfx) => `${pfx}${resolveVal(token, targetAbs, true)}`)
     out = out.replace(new RegExp(escapeRegExp(token), 'g'), () => resolveVal(token, targetAbs, sep === '/'))
@@ -665,7 +669,15 @@ export function collectLocalSnapshot({
 const pending=new Map()
 function rescue(root,requested){
   const names=fs.readdirSync(root).filter(k=>/^restore-[\dTZ-]+-[a-f0-9]{8}$/.test(k)).sort().reverse()
-  const id=requested||names[0]
+  let id=requested
+  if(!id){
+    id=names.find(k=>{
+      try{
+        const m=JSON.parse(fs.readFileSync(path.join(root,k,'backup-meta.json'),'utf8'))
+        return m&&m.owner==='keeper-v2'&&m.id===k&&m.complete===true&&!m.rolledBack
+      }catch{return false}
+    })||names[0]
+  }
   if(!names.includes(id))throw Error('找不到本次备份')
   const folder=path.join(root,id)
   if(fs.lstatSync(folder).isSymbolicLink())throw Error('无效的备份目录')
@@ -688,6 +700,7 @@ function rescue(root,requested){
     }else if(fs.existsSync(dest))fs.unlinkSync(dest)
   }
   console.log('已还原',id,work.length)
+  return id
 }
 export function ensureRescueScript(guardDir){
   const target=path.join(guardDir,'rescue.mjs')
@@ -715,9 +728,11 @@ export function rollbackBackup(bakOrGuardDir, backupId = null) {
     root = path.join(String(bakOrGuardDir), 'backup')
     id = backupId || undefined
   }
-  rescue(root, id)
+  for (const [k, v] of pending.entries()) {
+    if (!id || v?.backupId === id || k === bakOrGuardDir) pending.delete(k)
+  }
+  const resolvedId = rescue(root, id)
   try {
-    const resolvedId = id || fs.readdirSync(root).filter(k => /^restore-[\dTZ-]+-[a-f0-9]{8}$/.test(k)).sort().reverse()[0]
     const metaPath = path.join(root, resolvedId, 'backup-meta.json')
     const meta = readJsonSafe(metaPath, null)
     if (meta && meta.owner === 'keeper-v2') {
@@ -725,9 +740,14 @@ export function rollbackBackup(bakOrGuardDir, backupId = null) {
       meta.rolledBackAt = new Date().toISOString()
       writeJsonAtomic(metaPath, meta)
     }
-    return { ok: true, backupId: resolvedId, restoredCount: meta?.entries?.length || 0 }
+    return {
+      ok: true,
+      backupId: resolvedId,
+      restoredCount: meta?.entries?.length || 0,
+      installedPlugins: Array.isArray(meta?.installedPlugins) ? meta.installedPlugins : [],
+    }
   } catch {
-    return { ok: true, backupId: id || null, restoredCount: 0 }
+    return { ok: true, backupId: resolvedId || id || null, restoredCount: 0, installedPlugins: [] }
   }
 }
 function remember(bak,dest){
@@ -917,10 +937,12 @@ export function planSnapshotRestore({
       (a.action === 'conflict' || a.path === 'snapshot/safety/rule.json' || a.path.startsWith('snapshot/custom/') || a.path.startsWith('snapshot/plugin-data/')) &&
       Object.hasOwn(remoteFilesMap, a.path)
     ) {
+      const isBrandNewOptional = a.action === 'import' && a.path !== 'snapshot/safety/rule.json' && !localSnap.digests[a.path]
       fileChoices.push({
         key: a.path,
         label: a.path,
         kind: a.action === 'conflict' ? 'conflict' : 'optional',
+        defaultChoice: isBrandNewOptional ? 'remote' : 'local',
         chosen: null,
       })
       seenChoice.add(a.path)
@@ -1006,6 +1028,13 @@ export function directorySubset(pulled, ruleId, targetPath) {
       extractedRows.push(r.text)
       continue
     }
+    if (r.key === 'id:agent-default-model' && linkedProviders.size > 0) {
+      const prov = /(?:^|\n)\s+provider:\s*['"]?([A-Za-z0-9._-]+)['"]?\s*(?:#.*)?$/m.exec(r.text)?.[1]
+      if (prov && linkedProviders.has(prov)) {
+        extractedRows.push(r.text)
+        continue
+      }
+    }
     if (r.key === 'id:llm-pi-ai' && linkedProviders.size > 0) {
       const { providers } = parseLlmProviders(r.text)
       for (const p of providers) {
@@ -1056,6 +1085,7 @@ export function writeRestoredSnapshotFiles({
   remoteFilesMap,
   conflictResolutions = {},
   customPathMap = {},
+  skippedPlugins = [],
   includePluginData = true,
   homeDir = os.homedir(),
   builtinPackages = null,
@@ -1118,31 +1148,60 @@ export function writeRestoredSnapshotFiles({
   // 1. 还原 package.json 的精确 bundles 顺序与停用状态（合并已有 dependencies）
   const remotePkgRaw = remoteFilesMap['snapshot/profile/package.json']
   const deferredDependencies = []
+  const deferredPackageDeps = {}
+  const restoredDepSpecs = {}
   if (typeof remotePkgRaw === 'string') {
+    const rawRemotePortablePkg = JSON.parse(remotePkgRaw)
+    const origPortableDeps = { ...(rawRemotePortablePkg.dependencies || {}) }
+    const origRemoteBundles = Array.isArray(remoteManifest?.bundleOrder)
+      ? remoteManifest.bundleOrder
+      : (Array.isArray(rawRemotePortablePkg?.dsh?.profile?.bundles) ? rawRemotePortablePkg.dsh.profile.bundles : [])
+    const origRemotePaused = new Set(Array.isArray(remoteManifest?.pausedPlugins) ? remoteManifest.pausedPlugins : [])
+    const skippedSet = new Set(Array.isArray(skippedPlugins) ? skippedPlugins : [])
+
     const decodedPkgRaw = decodePortableText(remotePkgRaw, { homeDir, dshHome, extraPathMap: activeExtraMap })
     const remotePkg = JSON.parse(decodedPkgRaw)
-    // 依赖未选择目录的本地链接插件（如 link:{{EXTRA:dsh-bundle}}）逐项暂缓，而不是整份 package.json 被跳过
+    // 依赖未选择目录的本地链接插件（如 link:{{EXTRA:dsh-bundle}}）及用户在预览中显式跳过的未锁定插件逐项暂缓
     for (const [n, v] of Object.entries(remotePkg.dependencies || {})) {
-      if (!/\{\{EXTRA:/.test(String(v))) continue
+      const isUnmappedLink = /\{\{EXTRA:/.test(String(v))
+      const isSkippedUnpinned = skippedSet.has(n)
+      if (!isUnmappedLink && !isSkippedUnpinned) continue
       delete remotePkg.dependencies[n]
-      deferredDependencies.push(n)
+      if (isUnmappedLink) deferredDependencies.push(n)
+      deferredPackageDeps[n] = {
+        spec: String(origPortableDeps[n] ?? v),
+        inBundles: origRemoteBundles.includes(n),
+        paused: origRemotePaused.has(n),
+        orderIndex: origRemoteBundles.indexOf(n),
+      }
     }
     const localPkgPath = path.join(profileDir, 'package.json')
     const localPkg = readJsonSafe(localPkgPath, {}) || {}
     const mergedPkg = mergeProfilePackageJson(localPkg, remotePkg, {
       pausedPlugins: remoteManifest?.pausedPlugins || [],
-      remoteBundleOrder: remoteManifest?.bundleOrder || remotePkg?.dsh?.profile?.bundles || [],
+      remoteBundleOrder: origRemoteBundles,
     })
-    const provided=localPkg.dependencies||{}
-    for(const n of Object.keys(mergedPkg.dependencies||{})){
-      if(!Object.hasOwn(provided,n))delete mergedPkg.dependencies[n]
-      else mergedPkg.dependencies[n]=provided[n]
+    const provided = localPkg.dependencies || {}
+    for (const n of Object.keys(mergedPkg.dependencies || {})) {
+      if (!Object.hasOwn(provided, n)) {
+        delete mergedPkg.dependencies[n]
+      } else {
+        mergedPkg.dependencies[n] = provided[n]
+        if (Object.hasOwn(origPortableDeps, n) && provided[n] !== origPortableDeps[n]) {
+          restoredDepSpecs[n] = {
+            localSpec: provided[n],
+            remoteSpec: origPortableDeps[n],
+          }
+        }
+      }
     }
-    const active=localPkg.dsh?.profile?.bundles||[]
+    const active = localPkg.dsh?.profile?.bundles || []
     // 官方 Bundle 随 DSH 本体提供，旧电脑启用过的（如语音输入、朗读）在新电脑也要恢复
     // 只启用本机 DSH 确实自带的官方 Bundle；未知版本的官方包保持原状
-    mergedPkg.dsh.profile.bundles=mergedPkg.dsh.profile.bundles.filter(n=>active.includes(n)||(n.startsWith('@deepseek-ai/')?Boolean(builtinPackages?.has(n)):Object.hasOwn(provided,n)))
-    stage(localPkgPath,JSON.stringify(mergedPkg,null,2)+'\n')
+    mergedPkg.dsh.profile.bundles = mergedPkg.dsh.profile.bundles.filter(
+      n => active.includes(n) || (n.startsWith('@deepseek-ai/') ? Boolean(builtinPackages?.has(n)) : Object.hasOwn(provided, n))
+    )
+    stage(localPkgPath, JSON.stringify(mergedPkg, null, 2) + '\n')
     integrated.add('snapshot/profile/package.json')
     written.push('profile/package.json')
   }
@@ -1287,10 +1346,14 @@ export function writeRestoredSnapshotFiles({
     if (snapPath === 'snapshot/safety/rule.json') return { root: homeDir, rel: '.cc-safety-net/rules/rule.json' }
     if (snapPath.startsWith('snapshot/skills/agents/')) return { root: path.join(homeDir, '.agents', 'skills'), rel: snapPath.slice('snapshot/skills/agents/'.length) }
     if (snapPath.startsWith('snapshot/skills/dsh/')) return { root: path.join(dshHome, 'skills'), rel: snapPath.slice('snapshot/skills/dsh/'.length) }
-    if (snapPath === 'snapshot/plugin-data/mnemon/runtime/USER.md') return { root: homeDir, rel: '.mnemon/runtime/USER.md' }
-    if (snapPath === 'snapshot/plugin-data/dsh-purge/tuning.json') return { root: path.join(dshHome, 'dsh-purge'), rel: 'tuning.json' }
-    if (snapPath === 'snapshot/plugin-data/storages/workspace.json') return { root: path.join(dshHome, 'storages'), rel: 'workspace.json' }
-    if (snapPath.startsWith('snapshot/plugin-data/mnemon/documents/')) return { root: path.join(homeDir, '.mnemon', 'documents'), rel: snapPath.slice('snapshot/plugin-data/mnemon/documents/'.length) }
+    if (snapPath.startsWith('snapshot/plugin-data/')) {
+      if (!includePluginData) return null
+      if (snapPath === 'snapshot/plugin-data/mnemon/runtime/USER.md') return { root: homeDir, rel: '.mnemon/runtime/USER.md' }
+      if (snapPath === 'snapshot/plugin-data/dsh-purge/tuning.json') return { root: path.join(dshHome, 'dsh-purge'), rel: 'tuning.json' }
+      if (snapPath === 'snapshot/plugin-data/storages/workspace.json') return { root: path.join(dshHome, 'storages'), rel: 'workspace.json' }
+      if (snapPath.startsWith('snapshot/plugin-data/mnemon/documents/')) return { root: path.join(homeDir, '.mnemon', 'documents'), rel: snapPath.slice('snapshot/plugin-data/mnemon/documents/'.length) }
+      return null
+    }
     if (snapPath.startsWith('snapshot/custom/')) {
       const rest = snapPath.slice('snapshot/custom/'.length)
       const slash = rest.indexOf('/')
@@ -1299,6 +1362,12 @@ export function writeRestoredSnapshotFiles({
       const rel = rest.slice(slash + 1)
       const destRoot = activeExtraMap[ruleId] || cfg.extraPaths.find(r => r.id === ruleId)?.rootPath
       if (!destRoot) return null
+      const single = remoteManifest?.customRules?.find(r => r.id === ruleId)?.isSingleFile
+        || (fs.existsSync(destRoot) && fs.lstatSync(destRoot).isFile())
+      if (single) {
+        if (rel.includes('/')) return null
+        return { root: path.dirname(destRoot), rel: path.basename(destRoot) }
+      }
       return { root: destRoot, rel }
     }
     return null
@@ -1351,7 +1420,11 @@ export function writeRestoredSnapshotFiles({
     const ymlCheck = validateCordisYaml(patch.data, profileDir)
     if (!ymlCheck.ok) throw Error('还原后的 cordis.patch.yml 语法校验失败，已中止写入：' + ymlCheck.error)
     for(const m of patch.data.matchAll(/^\s*name:\s*["']?([^'"\r\n]+?\.m?js)['"]?\s*$/gm)){
-      if(path.isAbsolute(m[1])&&!fs.existsSync(m[1])&&!queue.has(foldCase(path.resolve(m[1]))))throw Error('请先准备配置所需的本地脚本：'+path.basename(m[1]))
+      let cand = m[1]
+      if (/^file:\/\//i.test(cand)) {
+        try { cand = fileURLToPath(cand) } catch { continue }
+      }
+      if(path.isAbsolute(cand)&&!fs.existsSync(cand)&&!queue.has(foldCase(path.resolve(cand))))throw Error('请先准备配置所需的本地脚本：'+path.basename(cand))
     }
   }
   for(const item of queue.values()){
@@ -1415,6 +1488,12 @@ export function writeRestoredSnapshotFiles({
     deferredPatchBlocks: mergedPatchKeys
       ? Object.fromEntries(Object.entries(deferredPatchBlocks).filter(([k]) => !mergedPatchKeys.has(k)))
       : (baseline?.deferredPatchBlocks || {}),
+    deferredPackageDeps: integrated.has('snapshot/profile/package.json')
+      ? deferredPackageDeps
+      : (baseline?.deferredPackageDeps || {}),
+    restoredDepSpecs: integrated.has('snapshot/profile/package.json')
+      ? restoredDepSpecs
+      : (baseline?.restoredDepSpecs || {}),
   }
 
   return {
@@ -1427,4 +1506,91 @@ export function writeRestoredSnapshotFiles({
     updatedConfig,
     nextBaseline,
   }
+}
+
+/**
+ * 在对比本机快照与云端基线、生成推送预览或执行推送前，将本机恢复时暂缓的设置块与依赖项原样拼回内存快照：
+ *   1. 解决恢复后因暂缓块/锁定版本串差异导致立刻误报「N 处改动待推送」的问题；
+ *   2. 确保未装本地模型/未映射某目录的电脑推送时，不会把旧电脑的 link: 插件或暂缓模型配置从云端抹掉。
+ */
+export function applyBaselineDeferredToSnapshot(snap, baseline, { appendDeferredBlocksFn = null } = {}) {
+  if (!snap || !baseline) return snap
+
+  // 1. 拼回 cordis.patch.yml 中暂缓的块/提供方
+  if (appendDeferredBlocksFn && baseline.deferredPatchBlocks && Object.keys(baseline.deferredPatchBlocks).length > 0) {
+    const patchFile = snap.files.find(f => f.path === 'snapshot/profile/cordis.patch.yml')
+    if (patchFile) {
+      const kept = appendDeferredBlocksFn(patchFile.content, baseline.deferredPatchBlocks)
+      if (kept.added.length > 0) {
+        patchFile.content = kept.content
+        patchFile.size = Buffer.byteLength(kept.content, 'utf8')
+        const sha = digestFileContent(patchFile.path, patchFile.content)
+        snap.digests[patchFile.path] = sha
+        const entry = snap.manifest.files.find(x => x.path === patchFile.path)
+        if (entry) { entry.sha256 = sha; entry.size = patchFile.size }
+      }
+    }
+  }
+
+  // 2. 拼回 package.json 中暂缓的依赖（如未映射目录的 link:{{EXTRA:...}}）并还原未改动依赖的原始版本声明串
+  const hasDeferredDeps = baseline.deferredPackageDeps && Object.keys(baseline.deferredPackageDeps).length > 0
+  const hasRestoredSpecs = baseline.restoredDepSpecs && Object.keys(baseline.restoredDepSpecs).length > 0
+  if (hasDeferredDeps || hasRestoredSpecs) {
+    const pkgFile = snap.files.find(f => f.path === 'snapshot/profile/package.json')
+    if (pkgFile) {
+      try {
+        const pkg = JSON.parse(pkgFile.content)
+        let touched = false
+        pkg.dependencies = pkg.dependencies && typeof pkg.dependencies === 'object' ? pkg.dependencies : {}
+        const bundles = Array.isArray(pkg?.dsh?.profile?.bundles) ? [...pkg.dsh.profile.bundles] : []
+
+        if (hasRestoredSpecs) {
+          for (const [name, rec] of Object.entries(baseline.restoredDepSpecs)) {
+            if (rec && Object.hasOwn(pkg.dependencies, name) && pkg.dependencies[name] === rec.localSpec && rec.remoteSpec) {
+              pkg.dependencies[name] = rec.remoteSpec
+              touched = true
+            }
+          }
+        }
+
+        if (hasDeferredDeps) {
+          const deferredEntries = Object.entries(baseline.deferredPackageDeps)
+            .sort((a, b) => (a[1]?.orderIndex ?? 9999) - (b[1]?.orderIndex ?? 9999))
+          for (const [name, info] of deferredEntries) {
+            if (!info || Object.hasOwn(pkg.dependencies, name)) continue
+            pkg.dependencies[name] = info.spec
+            touched = true
+            if (info.inBundles && !bundles.includes(name)) {
+              const idx = typeof info.orderIndex === 'number' && info.orderIndex >= 0
+                ? Math.min(info.orderIndex, bundles.length)
+                : bundles.length
+              bundles.splice(idx, 0, name)
+            }
+          }
+        }
+
+        if (touched) {
+          if (pkg.dsh?.profile && Array.isArray(pkg.dsh.profile.bundles)) {
+            pkg.dsh.profile.bundles = bundles
+          }
+          const nextContent = `${JSON.stringify(pkg, null, 2)}\n`
+          pkgFile.content = nextContent
+          pkgFile.size = Buffer.byteLength(nextContent, 'utf8')
+          const sha = digestFileContent(pkgFile.path, nextContent)
+          snap.digests[pkgFile.path] = sha
+          const entry = snap.manifest.files.find(x => x.path === pkgFile.path)
+          if (entry) { entry.sha256 = sha; entry.size = pkgFile.size }
+          snap.manifest.bundleOrder = bundles
+          const enabledSet = new Set(bundles)
+          snap.manifest.pausedPlugins = Object.keys(pkg.dependencies)
+            .filter(n => !n.startsWith('@deepseek-ai/') && n !== '@autner/dsh-compat-keeper' && !enabledSet.has(n))
+            .sort()
+        }
+      } catch { /* ignore malformed package.json */ }
+    }
+  }
+
+  snap.totalBytes = snap.files.reduce((sum, f) => sum + (f.size || 0), 0)
+  snap.manifest.totalBytes = snap.totalBytes
+  return snap
 }

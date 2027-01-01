@@ -17,6 +17,31 @@ function stripQuotes(s) {
 }
 
 /**
+ * 剥离 pnpm resolved 版本串末尾所有平衡的 (...) peer 依赖后缀，
+ * 支持多段 `pkg.tgz(a@1)(b@2)` 以及嵌套 `pkg.tgz(a@1(b@2))`。
+ */
+export function stripPeerSuffixes(raw) {
+  let s = String(raw || '').trim()
+  while (s.endsWith(')')) {
+    let depth = 0
+    let start = -1
+    for (let i = s.length - 1; i >= 0; i--) {
+      if (s[i] === ')') depth++
+      else if (s[i] === '(') {
+        depth--
+        if (depth === 0) {
+          start = i
+          break
+        }
+      }
+    }
+    if (start <= 0) break
+    s = s.slice(0, start)
+  }
+  return s
+}
+
+/**
  * 从 resolved URL / spec 中提取 40 位 Git commit SHA（若有）。
  */
 export function extractCommitSha(str) {
@@ -95,7 +120,6 @@ export function parsePnpmLockPins(lockText, dependencies = {}) {
     }
     if (!inPackages) continue
     if (indent === 2) {
-      // packages 下的键可能是带引号的 'pkg@https://...' 或无引号的 pkg@https://...
       const rawKey = line.trim().replace(/:$/, '')
       curPkgKey = stripQuotes(rawKey)
       continue
@@ -128,9 +152,10 @@ export function parsePnpmLockPins(lockText, dependencies = {}) {
   for (const [name, spec] of wanted.entries()) {
     const resolved = importerResolved.get(name) || null
     if (!resolved) continue
-    const cleanResolved = resolved.replace(/\([^)]*\)$/, '')
+    const cleanResolved = stripPeerSuffixes(resolved)
     const meta = pkgMeta.get(`${name}@${cleanResolved}`) || pkgMeta.get(`${name}@${resolved}`) || {}
-    const commit = extractCommitSha(cleanResolved) || extractCommitSha(meta.tarball) || extractCommitSha(spec)
+    // 只信任 lockfile 实际解析出的 commit，不回落到原始 spec，避免未写入 lockfile 时假阳性放行
+    const commit = extractCommitSha(cleanResolved) || extractCommitSha(meta.tarball) || null
     const integrity = meta.integrity || null
     if (!commit && !integrity) continue
     pins[name] = {
@@ -160,15 +185,17 @@ export function readProfileLockPins(profileDir, dependencies = {}) {
 }
 
 /**
- * 将锁定记录转为 pnpm add 可直接安装的精确 spec。
- * - github:owner/repo#path:/sub + commit -> github:owner/repo#<commit>&path:/sub（优先）
- *   或直接使用 codeload tarball（已在 pnpm-lock.yaml 验证可安装）。
- * - https://...tgz -> 原 URL（配合 integrity 校验）。
+ * 将锁定记录转为 pnpm add 可直接安装的精确 spec：
+ * - github:owner/repo#path:/sub + commit -> github:owner/repo#<commit>&path:/sub
+ * - git+https://github.com/owner/repo(.git)?#path:/sub + commit -> github:owner/repo#<commit>&path:/sub
+ *   （避免退回裸 https://codeload...#path:... 被 pnpm tarball-resolver 丢弃 #path: 子目录）
+ * - 其他 git+https://host/repo.git#path:/sub + commit -> git+https://host/repo.git#<commit>&path:/sub
+ * - https://...tgz -> cleanResolved（配合 integrity 校验）。
  */
 export function buildPinnedInstallSpec(pin) {
   if (!pin) return null
   const spec = String(pin.spec || '').trim()
-  const resolved = String(pin.resolved || '').trim()
+  const resolved = stripPeerSuffixes(String(pin.resolved || '').trim())
   if (spec.startsWith('github:') && pin.commit) {
     const [repoPart, hashPart = ''] = spec.slice('github:'.length).split('#')
     const pathParam = hashPart
@@ -178,6 +205,22 @@ export function buildPinnedInstallSpec(pin) {
     return pathParam
       ? `github:${repoPart}#${pin.commit}&${pathParam}`
       : `github:${repoPart}#${pin.commit}`
+  }
+  if (/^git\+https:\/\//i.test(spec) && pin.commit) {
+    const [basePart, hashPart = ''] = spec.split('#')
+    const pathParam = hashPart
+      .split('&')
+      .map(s => s.trim())
+      .find(s => s.startsWith('path:'))
+    const ghMatch = /^git\+https:\/\/github\.com\/([^/]+\/[^/]+?)(?:\.git)?\/?$/i.exec(basePart)
+    if (ghMatch) {
+      return pathParam
+        ? `github:${ghMatch[1]}#${pin.commit}&${pathParam}`
+        : `github:${ghMatch[1]}#${pin.commit}`
+    }
+    return pathParam
+      ? `${basePart}#${pin.commit}&${pathParam}`
+      : `${basePart}#${pin.commit}`
   }
   return resolved || spec || null
 }

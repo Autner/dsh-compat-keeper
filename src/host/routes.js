@@ -2,7 +2,7 @@
  * 宿主 HTTP 路由注册（挂载在同源 /api/plugin-guard/* 下）
  */
 import {createHash} from 'node:crypto'
-import { finishBackup, directorySubset, modelSubset, rollbackBackup } from '../core/snapshot.js'
+import { applyBaselineDeferredToSnapshot, finishBackup, directorySubset, modelSubset, rollbackBackup } from '../core/snapshot.js'
 import { appendDeferredBlocks } from '../core/machine.js'
 import { digestFileContent, moduleOfSnapshotPath } from '../core/sync-merge.js'
 import { checkRestoreSpecs, removePluginsBestEffort, verifyInstalledSpec } from '../core/installer.js'
@@ -255,6 +255,9 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
         snapshotConfig: cfg,
         dshVersion: state.lastDshVersion || 'unknown',
       })
+      if (baseline) {
+        applyBaselineDeferredToSnapshot(snap, baseline, { appendDeferredBlocksFn: appendDeferredBlocks })
+      }
       let changedCount = 0
       if (baseline?.files) {
         const d = diffThreeWay({
@@ -915,6 +918,9 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
             snapshotConfig: cfg,
             dshVersion: state.lastDshVersion || 'unknown',
           })
+          if (baseline) {
+            applyBaselineDeferredToSnapshot(snap, baseline, { appendDeferredBlocksFn: appendDeferredBlocks })
+          }
           const changedFiles = []
           let unchangedCount = 0
           for (const f of snap.files) {
@@ -982,6 +988,12 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
               snapshotConfig: cfg,
               dshVersion: state.lastDshVersion || 'unknown',
             })
+            const pluginsMd = readPluginsMdFile(guardDir)
+            const prior = loadSyncBaseline(guardDir)
+            if (prior) {
+              applyBaselineDeferredToSnapshot(snap, prior, { appendDeferredBlocksFn: appendDeferredBlocks })
+            }
+            if (body.stamp !== snapshotStamp(snap, cfg)) throw Error('本机配置有变化，重新预览后再推送')
             if (snap.secretFindings.length > 0) {
               const first = snap.secretFindings[0]
               throw new Error(`安全扫描拦截：${first.path}${first.line ? ` 第 ${first.line} 行` : ''} 命中「${first.kind}」（${first.excerpt}），已阻止推送`)
@@ -989,27 +1001,12 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
             if (snap.overSizeLimit) {
               throw new Error(`快照总大小 (${Math.round(snap.totalBytes / 1024)} KB) 超出 10 MB 上限，请精简自定义目录`)
             }
-            const pluginsMd = readPluginsMdFile(guardDir)
-            const prior=loadSyncBaseline(guardDir)
-            if(body.stamp!==snapshotStamp(snap,cfg))throw Error('本机配置有变化，重新预览后再推送')
-            // 本机恢复时暂缓的设置块（如本机没有的本地模型接口）原样带回，避免这次推送把它们从备份里删掉
-            const patchFile=snap.files.find(f=>f.path==='snapshot/profile/cordis.patch.yml')
-            if(patchFile&&prior?.deferredPatchBlocks&&Object.keys(prior.deferredPatchBlocks).length){
-              const kept=appendDeferredBlocks(patchFile.content,prior.deferredPatchBlocks)
-              if(kept.added.length){
-                patchFile.content=kept.content
-                patchFile.size=Buffer.byteLength(kept.content)
-                const sha=digestFileContent(patchFile.path,patchFile.content)
-                snap.digests[patchFile.path]=sha
-                const entry=snap.manifest.files.find(x=>x.path===patchFile.path)
-                if(entry){entry.sha256=sha;entry.size=patchFile.size}
-              }
-            }
             const confirmDeletes = Array.isArray(body.confirmDeletes)
               ? body.confirmDeletes.map(p => String(p || '').trim()).filter(Boolean)
               : []
             const pushed = await pushSnapshotToGithub({
-              expectedHead:prior?.commitSha||null,baselineFiles:prior?.files||{},
+              expectedHead: prior?.commitSha || null,
+              baselineFiles: prior?.files || {},
               token: auth.token,
               owner: auth.login,
               repoName: auth.repoName || DEFAULT_PRIVATE_REPO,
@@ -1032,6 +1029,8 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
               files: nextBaselineFiles,
               cordisPatchBase: snap.files.find(f => f.path === 'snapshot/profile/cordis.patch.yml')?.content ?? null,
               ...(prior?.deferredPatchBlocks ? { deferredPatchBlocks: prior.deferredPatchBlocks } : {}),
+              ...(prior?.deferredPackageDeps ? { deferredPackageDeps: prior.deferredPackageDeps } : {}),
+              ...(prior?.restoredDepSpecs ? { restoredDepSpecs: prior.restoredDepSpecs } : {}),
             })
             return pushed
           })
@@ -1094,6 +1093,9 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
               || state.pendingRestoreVerification?.backupId
               || null
             const rolled = rollbackBackup(guardDir, targetId)
+            if (rolled.installedPlugins?.length > 0) {
+              await removePluginsBestEffort({ profileDir, names: rolled.installedPlugins })
+            }
             const nextState = loadGuardState(guardDir)
             nextState.pendingRestoreVerification = null
             nextState.pendingRestart = true
@@ -1277,6 +1279,7 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
                     try {
                       await installPluginSpecOnly({ profileDir, item })
                       newlyInstalled.push(item.name)
+                      bak.meta.installedPlugins = [...newlyInstalled]
                       const installed = JSON.parse(fs.readFileSync(path.join(profileDir, 'node_modules', item.name, 'package.json'), 'utf8'))
                       const latestPkg = readJsonSafe(path.join(profileDir, 'package.json'), {}) || {}
                       const lockPins = readProfileLockPins(profileDir, latestPkg.dependencies || {})
@@ -1308,6 +1311,7 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
                   remoteFilesMap: pulled.filesMap,
                   conflictResolutions,
                   customPathMap,
+                  skippedPlugins: installPlan.skipped,
                   includePluginData,
                   builtinPackages: (() => { try { const rt = inspectDshRuntime(); return rt.ok ? rt.builtinPackages : null } catch { return null } })(),
                 })
@@ -1316,6 +1320,34 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
                 snapshotRestoreJob.skippedUnsafe = res.skippedUnsafe
                 saveSnapshotConfig(guardDir, res.updatedConfig)
                 if (onlyDirectoryId) {
+                  // 按目录单独补回后，同步更新该目录文件与关联设置块的基线，并从暂缓表中移除已补回项
+                  const mergedBaseFiles = { ...(baseline?.files || {}), ...(res.nextBaseline?.files || {}) }
+                  const prevDeferredBlocks = { ...(baseline?.deferredPatchBlocks || {}) }
+                  const restoredKeys = new Set(Object.keys(pulled.filesMap || {}))
+                  const restoredPatchRows = new Set(
+                    (pulled.filesMap?.['snapshot/profile/cordis.patch.yml'] || '')
+                      ? Object.keys(prevDeferredBlocks).filter(k => {
+                          if (k.startsWith('provider:llm-pi-ai/')) {
+                            const pid = k.slice('provider:llm-pi-ai/'.length)
+                            return Boolean(pulled.manifest?._subsetProviderMerge?.[pid])
+                          }
+                          return (pulled.filesMap['snapshot/profile/cordis.patch.yml'] || '').includes(`{{EXTRA:${onlyDirectoryId}}}`)
+                            || (pulled.manifest?.customRules?.[0]?.linkedBlocks || []).includes(k)
+                        })
+                      : []
+                  )
+                  for (const rk of restoredPatchRows) delete prevDeferredBlocks[rk]
+                  if (restoredKeys.has('snapshot/profile/cordis.patch.yml')) delete prevDeferredBlocks['id:agent-default-model']
+                  saveSyncBaseline(guardDir, {
+                    version: 1,
+                    updatedAt: new Date().toISOString(),
+                    commitSha: baseline?.commitSha || pulled.commitSha,
+                    files: mergedBaseFiles,
+                    cordisPatchBase: res.nextBaseline?.cordisPatchBase ?? baseline?.cordisPatchBase ?? null,
+                    deferredPatchBlocks: prevDeferredBlocks,
+                    ...(baseline?.deferredPackageDeps ? { deferredPackageDeps: baseline.deferredPackageDeps } : {}),
+                    ...(baseline?.restoredDepSpecs ? { restoredDepSpecs: baseline.restoredDepSpecs } : {}),
+                  })
                   snapshotRestoreJob.step = 4
                   finishBackup(bak)
                   snapshotRestoreJob.summary = `目录补回完成（${onlyDirectoryId}）：写入 ${res.written.length} 项；未改动其他配置。请确认后重启。`
@@ -1331,6 +1363,7 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
                 auditState.pendingRestoreVerification = {
                   backupId: bak.backupId,
                   restoredAt: new Date().toISOString(),
+                  restoredInPid: process.pid,
                   commitSha: pulled.commitSha,
                   checkedAfterRestart: false,
                   failedPlugins: [],

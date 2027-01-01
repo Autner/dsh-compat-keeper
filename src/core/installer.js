@@ -66,8 +66,8 @@ export function normalizeRestoreSpec(item) {
   const name = String(item?.name || '').trim()
   const rawSpec = String(item?.spec || name).trim()
   if (!rawSpec) return ''
-  // GitHub 链接或 URL 来源：保留原链接（如含固定 commit hash 且要求最新版，可尝试去 hash 走默认分支，失败时回退原 spec）
-  if (rawSpec.startsWith('github:') || rawSpec.startsWith('git+https://') || rawSpec.startsWith('https://')) {
+  // GitHub 链接或 URL 来源：保留原链接
+  if (URL_SPEC_RE.test(rawSpec)) {
     return rawSpec
   }
   // npm 包：未指定版本时强制加 @latest，确保拉取最新版
@@ -294,10 +294,10 @@ export function verifyInstalledSpec(item, installedPkg, { lockPins = null } = {}
     if ((wantCommit || wantIntegrity) && lockPins) {
       const actualPin = lockPins[item.name]
       if (!actualPin) throw Error(`安装后未在 pnpm-lock.yaml 中找到锁定记录：${item.name}`)
-      if (wantCommit && actualPin.commit && actualPin.commit.toLowerCase() !== wantCommit) {
-        throw Error(`Git 提交号不一致（期望 ${wantCommit.slice(0, 8)}，实际 ${actualPin.commit.slice(0, 8)}）`)
+      if (wantCommit && (!actualPin.commit || actualPin.commit.toLowerCase() !== wantCommit)) {
+        throw Error(`Git 提交号不一致（期望 ${wantCommit.slice(0, 8)}，实际 ${(actualPin.commit || '缺失').slice(0, 8)}）`)
       }
-      if (wantIntegrity && actualPin.integrity && actualPin.integrity !== wantIntegrity) {
+      if (wantIntegrity && (!actualPin.integrity || actualPin.integrity !== wantIntegrity)) {
         throw Error(`安装包内容校验值不一致（可能已被上游替换）：${item.name}`)
       }
     }
@@ -330,8 +330,8 @@ export async function checkCrossVersionUpdates({
   }
   const runtimeVersion = selfCheck.runtimeVersion || state.lastDshVersion || '0.0.0'
   const npmPlugins = (state.plugins || []).filter(p => {
-    const src = String(p.source || '')
-    return !src.startsWith('github:') && !src.startsWith('git+') && !src.startsWith('https://') && !src.startsWith('file:')
+    const src = String(p.source || '').trim()
+    return !URL_SPEC_RE.test(src) && !/^(?:link:|file:|workspace:|git\+)/i.test(src)
   })
 
   const found = {}
@@ -409,6 +409,10 @@ export async function updatePluginToVersion({
   const pkgDir = path.join(profileDir, 'node_modules', ...name.split('/'))
   const beforeManifest = readJsonSafe(path.join(pkgDir, 'package.json'), null)
   const fromVersion = beforeManifest?.version || null
+  const beforeProfilePkg = readJsonSafe(path.join(profileDir, 'package.json'), {}) || {}
+  const wasInBundles = Array.isArray(beforeProfilePkg?.dsh?.profile?.bundles) && beforeProfilePkg.dsh.profile.bundles.includes(name)
+  const prevGuard = loadGuardState(guardDir)
+  const wasQuarantined = Boolean(prevGuard?.quarantine?.[name])
 
   const ver = String(targetVersion || 'latest').trim()
   const spec = `${name}@${ver}`
@@ -418,7 +422,10 @@ export async function updatePluginToVersion({
 
   const bundled = detectBundledPnpm()
   await runPnpmAdd({ profileDir, spec, bundled })
-  ensureBundleEnabledInManifest(profileDir, name)
+  // 仅当插件原本已启用或是被隔离暂停时才写入 bundles；用户主动停用（disabled）的插件更新后保持停用
+  if (wasInBundles || wasQuarantined) {
+    ensureBundleEnabledInManifest(profileDir, name)
+  }
 
   const afterManifest = readJsonSafe(path.join(pkgDir, 'package.json'), null)
   const toVersion = afterManifest?.version || ver
