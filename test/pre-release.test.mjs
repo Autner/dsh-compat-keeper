@@ -240,7 +240,11 @@ test('A3: explicit local delete removes from cloud HEAD; concurrent remote edit 
 // ── 4. Generic directorySubset + multi-provider llm-pi-ai preservation ───────
 test('A4: generic directorySubset restores one directory and its provider without disturbing other providers in llm-pi-ai', t => {
   const b = site(t)
-  const patchRemote = `- insert:
+  const patchRemote = `- id: agent-default-model
+  config:
+    provider: my-local
+    model: demo
+- insert:
     - id: my-local-helper
       name: "{{EXTRA:my-models}}/helper.js"
 - id: llm-pi-ai
@@ -258,10 +262,10 @@ test('A4: generic directorySubset restores one directory and its provider withou
   const links = detectLinkedBlocks(rule, patchRemote, { fileRelPaths: ['models_router.ini', 'helper.js'] })
   assert.deepEqual(links.sort(), ['insert:my-local-helper', 'provider:llm-pi-ai/my-local'])
 
-  // Deferring my-models removes ONLY my-local provider and leaves cloud-custom intact!
+  // Deferring my-models removes ONLY my-local provider + agent-default-model pointing at it, leaving cloud-custom intact!
   const split = splitUnmapped(patchRemote, {}, [{ ...rule, linkedBlocks: links }])
   assert.match(split.text, /cloud-custom:/)
-  assert.doesNotMatch(split.text, /my-local:|my-local-helper/)
+  assert.doesNotMatch(split.text, /my-local:|my-local-helper|agent-default-model/)
   // Re-attaching deferred blocks brings my-local back cleanly inside llm-pi-ai
   const reattached = appendDeferredBlocks(split.text, Object.fromEntries(split.deferred.map(d => [d.key, d.text])))
   assert.match(reattached.content, /cloud-custom:/)

@@ -239,6 +239,13 @@ export function splitUnmapped(text, map, rules = []) {
       deferred.push({ key: r.key, text: r.text })
       continue
     }
+    if (r.key === 'id:agent-default-model' && unmappedLlmProviders.size > 0) {
+      const prov = /(?:^|\n)\s+provider:\s*['"]?([A-Za-z0-9._-]+)['"]?\s*(?:#.*)?$/m.exec(r.text)?.[1]
+      if (prov && unmappedLlmProviders.has(prov)) {
+        deferred.push({ key: r.key, text: r.text })
+        continue
+      }
+    }
     if (r.key === 'id:llm-pi-ai' && unmappedLlmProviders.size > 0) {
       const { remainingBlock, removed } = splitLlmBlockByProviders(r.text, unmappedLlmProviders)
       if (removed.length > 0) {
