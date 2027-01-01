@@ -9,6 +9,7 @@ import path from 'node:path'
 import { detectAsarPath } from './asar.js'
 import { addReleaseAgeExclude, runFullAudit } from './checker.js'
 import { runSelfCheck } from './selfcheck.js'
+import { extractCommitSha, URL_SPEC_RE } from './lockfile.js'
 import { compareSemver, evaluateUnmetRequirements } from './semver.js'
 import { loadGuardState, readJsonSafe, saveGuardState, writeJsonAtomic } from './storage.js'
 
@@ -76,9 +77,8 @@ export function normalizeRestoreSpec(item) {
   return hasExplicitVersion ? rawSpec : `${rawSpec}@latest`
 }
 
-function runPnpmAdd({ profileDir, spec, bundled, timeoutMs = 120000 }) {
+function runPnpmCommand({ profileDir, argsBase, bundled, timeoutMs = 120000, label = 'pnpm' }) {
   return new Promise((resolve, reject) => {
-    const argsBase = ['add', spec, '--ignore-scripts', '--config.minimum-release-age=0']
     let cmd
     let args
     if (bundled.mode === 'bundled') {
@@ -103,7 +103,7 @@ function runPnpmAdd({ profileDir, spec, bundled, timeoutMs = 120000 }) {
       if (settled) return
       settled = true
       try { child.kill() } catch { /* ignore */ }
-      reject(new Error(`安装 ${spec} 超时（120 秒）`))
+      reject(new Error(`${label} 超时（${Math.round(timeoutMs / 1000)} 秒）`))
     }, timeoutMs)
 
     child.stdout.on('data', d => { stdout += d.toString('utf8') })
@@ -126,6 +126,42 @@ function runPnpmAdd({ profileDir, spec, bundled, timeoutMs = 120000 }) {
       }
     })
   })
+}
+
+function runPnpmAdd({ profileDir, spec, bundled, timeoutMs = 120000 }) {
+  return runPnpmCommand({
+    profileDir,
+    argsBase: ['add', spec, '--ignore-scripts', '--config.minimum-release-age=0'],
+    bundled,
+    timeoutMs,
+    label: `安装 ${spec}`,
+  })
+}
+
+/**
+ * 恢复中途失败时，尽力卸载本次新装的插件，配合 package.json / pnpm-lock.yaml 回滚。
+ */
+export async function removePluginsBestEffort({ profileDir, names = [] }) {
+  const valid = [...new Set((names || []).filter(n => typeof n === 'string' && PLUGIN_NAME_RE.test(n)))]
+  if (!valid.length) return { removed: [], errors: [] }
+  const bundled = detectBundledPnpm()
+  const removed = []
+  const errors = []
+  for (const name of valid) {
+    try {
+      await runPnpmCommand({
+        profileDir,
+        argsBase: ['remove', name, '--ignore-scripts'],
+        bundled,
+        timeoutMs: 60000,
+        label: `卸载 ${name}`,
+      })
+      removed.push(name)
+    } catch (err) {
+      errors.push({ name, error: err instanceof Error ? err.message : String(err) })
+    }
+  }
+  return { removed, errors }
 }
 
 function ensureBundleEnabledInManifest(profileDir, pkgName) {
@@ -193,31 +229,81 @@ export function getRestoreJobStatus() {
 /**
  * 仅安装缺失插件包到 node_modules + package.json dependencies（不改动 bundles 顺序，供快照恢复步骤 2 调用）
  */
-const URL_SPEC_RE = /^(?:github:|git\+https:\/\/|https:\/\/)/
 const PLUGIN_NAME_RE = /^(?:@[\w.-]+\/)?[a-z0-9][\w.-]*$/i
 
 /**
- * 恢复前检查每个待补装插件的来源：npm 插件必须是确切版本；GitHub / 压缩包网址按存档原样安装。
- * 任何一项不能确定原版就整体停止，不装「大概」的版本。
+ * 判断一个 URL/GitHub 插件项是否已锁定精确提交号或完整性校验值。
  */
-export function checkRestoreSpecs(items) {
+export function isPinnedUrlItem(item) {
+  const spec = String(item?.spec || '')
+  if (!URL_SPEC_RE.test(spec)) return false
+  return Boolean(item?.expectedCommit || item?.expectedIntegrity || extractCommitSha(spec))
+}
+
+/**
+ * 恢复前检查每个待补装插件的来源：
+ *   - npm 插件必须是确切版本号；
+ *   - URL/GitHub 插件必须带有精确提交号或完整性校验值；旧备份未锁定时，须由用户在预览中明确选择
+ *     'latest'（安装最新版）或 'skip'（跳过此插件），否则停止安装。
+ * @returns {{ toInstall: Array, skipped: string[] }}
+ */
+export function checkRestoreSpecs(items, { unpinnedChoices = {} } = {}) {
+  const toInstall = []
+  const skipped = []
   for (const it of items || []) {
     if (!PLUGIN_NAME_RE.test(String(it?.name || ''))) throw Error('插件名无效，已停止自动安装：' + it?.name)
     const spec = String(it.spec || '')
-    if (URL_SPEC_RE.test(spec)) continue
+    if (URL_SPEC_RE.test(spec)) {
+      if (isPinnedUrlItem(it)) {
+        toInstall.push(it)
+        continue
+      }
+      const choice = unpinnedChoices?.[it.name]
+      if (choice === 'skip') {
+        skipped.push(it.name)
+        continue
+      }
+      if (choice === 'latest') {
+        toInstall.push(it)
+        continue
+      }
+      throw Error('无法锁定链接插件原版（未记录提交号或校验值），请在预览中选择「安装最新版」或「跳过」：' + it.name)
+    }
     if (!spec.startsWith(it.name + '@') || !/^\d+\.\d+\.\d+(-[\w.-]+)?$/.test(spec.slice(it.name.length + 1))) {
       throw Error('不能确定原版，已停止自动安装：' + it.name)
     }
+    toInstall.push(it)
   }
+  return { toInstall, skipped }
 }
 
-/** 补装后核对：npm 来源必须版本完全一致；网址来源至少要装到同名插件。 */
-export function verifyInstalledSpec(item, installedPkg) {
-  if (URL_SPEC_RE.test(String(item?.spec || ''))) {
+/**
+ * 补装后核对：
+ *   - npm 来源必须版本完全一致；
+ *   - URL/GitHub 来源核对包名、原版本号，并在有锁定信息时比对新写入的 pnpm-lock.yaml 中的提交号与完整性校验值。
+ */
+export function verifyInstalledSpec(item, installedPkg, { lockPins = null } = {}) {
+  const spec = String(item?.spec || '')
+  if (URL_SPEC_RE.test(spec)) {
     if (installedPkg?.name !== item.name) throw Error('安装来源与插件名不一致')
+    if (item.expectedVersion && installedPkg?.version && installedPkg.version !== item.expectedVersion) {
+      throw Error(`链接插件版本不一致（期望 ${item.expectedVersion}，实际 ${installedPkg.version}）`)
+    }
+    const wantCommit = (item.expectedCommit || extractCommitSha(spec) || '').toLowerCase()
+    const wantIntegrity = item.expectedIntegrity || null
+    if ((wantCommit || wantIntegrity) && lockPins) {
+      const actualPin = lockPins[item.name]
+      if (!actualPin) throw Error(`安装后未在 pnpm-lock.yaml 中找到锁定记录：${item.name}`)
+      if (wantCommit && actualPin.commit && actualPin.commit.toLowerCase() !== wantCommit) {
+        throw Error(`Git 提交号不一致（期望 ${wantCommit.slice(0, 8)}，实际 ${actualPin.commit.slice(0, 8)}）`)
+      }
+      if (wantIntegrity && actualPin.integrity && actualPin.integrity !== wantIntegrity) {
+        throw Error(`安装包内容校验值不一致（可能已被上游替换）：${item.name}`)
+      }
+    }
     return
   }
-  if (item.name + '@' + installedPkg?.version !== item.spec) throw Error('版本不一致')
+  if (item.name + '@' + installedPkg?.version !== spec) throw Error('版本不一致')
 }
 
 export async function installPluginSpecOnly({ profileDir, item }) {

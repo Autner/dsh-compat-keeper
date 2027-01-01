@@ -35,7 +35,6 @@ export function separateTun(text) {
     } else if (!/^\[[^\]]*\]\s*(?:#.*)?$/.test(m[2])) throw Error('请核对本机网段写法，未上传')
   }
   const clean = out.join('\n')
-  // Comments may mention the key; only real settings must be gone.
   if (out.some(l => !isComment(l) && /allowFakeIpCidrs/i.test(l))) throw Error('检测到无法拆分的本机网段，停止同步')
   return { clean, held, anchor }
 }
@@ -61,36 +60,247 @@ export function keepTun(text, held, anchor) {
   throw Error('不能安全保留本机网段，已停止写入')
 }
 
-const needsUnmapped = (blockText, map) =>
-  [...blockText.matchAll(/\{\{EXTRA:([^}]+)\}\}/g)].some(m => !map[m[1]]) ||
-  (!map['uncensored-models'] && /(?:^|\n)\s*local-uncensored:\s*(?:\n|$)/.test(blockText))
+// =========================================================================
+// 细粒度 llm-pi-ai 提供方拆分 / 合并（支持只暂缓或单独补回某个本地模型提供方，
+// 不影响同一 llm-pi-ai 块内的其他自定义模型提供方）
+// =========================================================================
 
 /**
- * Split top-level rows into those restorable on this machine and those that depend on a
- * directory the user has not mapped (deferred). Leading comments travel with their row.
+ * 解析一个 `- id: llm-pi-ai` 块里的所有 `providers.<providerId>` 子块。
  */
-export function splitUnmapped(text, map) {
+export function parseLlmProviders(llmBlockText) {
+  const lines = String(llmBlockText ?? '').replace(/\r\n/g, '\n').split('\n')
+  const providers = []
+  let provHeaderIdx = -1
+  let provHeaderIndent = -1
+
+  for (let i = 0; i < lines.length; i++) {
+    const m = /^(\s+)providers:\s*(#.*)?$/.exec(lines[i])
+    if (m) {
+      provHeaderIdx = i
+      provHeaderIndent = m[1].length
+      break
+    }
+  }
+  if (provHeaderIdx < 0) return { providers, provHeaderIdx, provHeaderIndent, lines }
+
+  let i = provHeaderIdx + 1
+  while (i < lines.length) {
+    const line = lines[i]
+    if (!line.trim() || isComment(line)) { i++; continue }
+    const ind = indentOf(line)
+    if (ind <= provHeaderIndent) break
+    const pm = /^(\s+)['"]?([A-Za-z0-9._-]+)['"]?:\s*(#.*)?$/.exec(line)
+    if (!pm) { i++; continue }
+    const pIndent = pm[1].length
+    const id = pm[2]
+    const start = i
+    let end = i + 1
+    while (end < lines.length) {
+      const next = lines[end]
+      if (!next.trim() || isComment(next)) { end++; continue }
+      if (indentOf(next) <= pIndent) break
+      end++
+    }
+    while (end > start + 1 && !lines[end - 1].trim()) end--
+    providers.push({ id, start, end, indent: pIndent, text: lines.slice(start, end).join('\n') })
+    i = end
+  }
+  return { providers, provHeaderIdx, provHeaderIndent, lines }
+}
+
+/**
+ * 从 `- id: llm-pi-ai` 块中移除指定的 providerId 集合，返回 { remainingBlock, removed }。
+ * 若该块里不再剩任何提供方，remainingBlock 为 null（整块移除）。
+ */
+export function splitLlmBlockByProviders(llmBlockText, removeIds) {
+  const target = new Set(removeIds || [])
+  if (!target.size) return { remainingBlock: llmBlockText, removed: [] }
+  const { providers, lines } = parseLlmProviders(llmBlockText)
+  if (!providers.length) return { remainingBlock: llmBlockText, removed: [] }
+
+  const removed = providers.filter(p => target.has(p.id))
+  if (!removed.length) return { remainingBlock: llmBlockText, removed: [] }
+  if (removed.length === providers.length) {
+    return {
+      remainingBlock: null,
+      removed: removed.map(p => ({ id: p.id, snippet: p.text })),
+    }
+  }
+
+  const dropRanges = removed.map(p => [p.start, p.end])
+  const keptLines = lines.filter((_, idx) => !dropRanges.some(([s, e]) => idx >= s && idx < e))
+  return {
+    remainingBlock: keptLines.join('\n'),
+    removed: removed.map(p => ({ id: p.id, snippet: p.text })),
+  }
+}
+
+/**
+ * 把单个 provider 子块包装成独立的 `- id: llm-pi-ai` 块（用于按目录单独补回）。
+ */
+export function wrapProviderAsLlmBlock(providerSnippet) {
+  return `- id: llm-pi-ai\n  config:\n    providers:\n${providerSnippet}`
+}
+
+/**
+ * 将单个 provider 子块合并进已有的 `- id: llm-pi-ai` 块（同 id 替换，不存在则追加）。
+ */
+export function mergeProviderIntoLlmBlock(localLlmBlockText, providerId, providerSnippet) {
+  const { providers, provHeaderIdx, lines } = parseLlmProviders(localLlmBlockText)
+  if (provHeaderIdx < 0) {
+    const base = localLlmBlockText.replace(/\n+$/, '')
+    return `${base}\n  config:\n    providers:\n${providerSnippet}`
+  }
+  const existing = providers.find(p => p.id === providerId)
+  const newLines = providerSnippet.split('\n')
+  if (existing) {
+    const out = [...lines.slice(0, existing.start), ...newLines, ...lines.slice(existing.end)]
+    return out.join('\n')
+  }
+  const insertAt = providers.length ? providers[providers.length - 1].end : provHeaderIdx + 1
+  const out = [...lines.slice(0, insertAt), ...newLines, ...lines.slice(insertAt)]
+  return out.join('\n')
+}
+
+/**
+ * 自动识别某个自定义目录在 cordis.patch.yml 中关联的配置块与本地模型提供方：
+ *   1. 任何顶层块中引用了 {{EXTRA:<rule.id>}} -> 关联该块（如 insert:dsh-local-web-toggle）；
+ *   2. 若目录包含本地模型特征文件（models_router.ini / slim_config.json / *.gguf 或 id=uncensored-models），
+ *      自动关联 llm-pi-ai 中 baseURL 指向 127.0.0.1 / localhost 的提供方（细粒度到 provider:llm-pi-ai/<id>）。
+ */
+export function detectLinkedBlocks(rule, portablePatchText, { fileRelPaths = [] } = {}) {
+  const found = []
+  const ruleId = String(rule?.id || '').trim()
+  if (!ruleId || !portablePatchText) return found
+
+  const { rows } = parseCordisPatchBlocks(portablePatchText)
+  const marker = `{{EXTRA:${ruleId}}}`
+  for (const r of rows) {
+    if (r.text.includes(marker)) found.push(r.key)
+  }
+
+  const looksLikeLocalModelDir =
+    ruleId === 'uncensored-models' ||
+    (fileRelPaths || []).some(p => /(?:^|\/)(?:models_router\.ini|slim_config\.json)$/i.test(p) || /\.gguf$/i.test(p))
+
+  if (looksLikeLocalModelDir) {
+    const llmRow = rows.find(r => r.key === 'id:llm-pi-ai')
+    if (llmRow) {
+      const { providers } = parseLlmProviders(llmRow.text)
+      for (const p of providers) {
+        if (/baseURL:\s*['"]?https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?/i.test(p.text)) {
+          found.push(`provider:llm-pi-ai/${p.id}`)
+        }
+      }
+    }
+  }
+
+  return [...new Set(found)]
+}
+
+/**
+ * 将 cordis.patch.yml 按「本机已映射目录」拆分为可恢复部分与暂缓部分（deferred）。
+ * 通用规则：
+ *   - 任何块包含未映射的 {{EXTRA:<id>}} -> 整块暂缓；
+ *   - 规则声明了 linkedBlocks（如 insert:xxx 或 provider:llm-pi-ai/<id>）且该规则未映射 ->
+ *     整块或细粒度提供方暂缓（同一 llm-pi-ai 下的其他提供方不受影响）；
+ *   - 兼容旧快照（无 linkedBlocks 字段时）：若 uncensored-models 未映射，仍暂缓 local-uncensored 提供方。
+ */
+export function splitUnmapped(text, map, rules = []) {
+  const extraMap = map || {}
+  const unmappedRowKeys = new Set()
+  const unmappedLlmProviders = new Set()
+
+  const ruleList = Array.isArray(rules) ? rules : []
+  for (const r of ruleList) {
+    if (!r?.id || extraMap[r.id]) continue
+    for (const link of r.linkedBlocks || []) {
+      if (link.startsWith('provider:llm-pi-ai/')) {
+        unmappedLlmProviders.add(link.slice('provider:llm-pi-ai/'.length))
+      } else if (link) {
+        unmappedRowKeys.add(link)
+      }
+    }
+  }
+  // 兼容旧版快照（未记录 linkedBlocks）：保留对 uncensored-models -> local-uncensored 的兜底识别
+  const hasExplicitModelLinks = ruleList.some(r => r?.id === 'uncensored-models' && Array.isArray(r.linkedBlocks))
+  if (!extraMap['uncensored-models'] && !hasExplicitModelLinks) {
+    unmappedLlmProviders.add('local-uncensored')
+  }
+
   const { preamble, rows } = parseCordisPatchBlocks(text)
-  const kept = [], deferred = []
-  for (const r of rows) (needsUnmapped(r.text, map) ? deferred : kept).push(r)
+  const kept = []
+  const deferred = []
+
+  for (const r of rows) {
+    const hasUnmappedPlaceholder = [...r.text.matchAll(/\{\{EXTRA:([^}]+)\}\}/g)].some(m => !extraMap[m[1]])
+    if (hasUnmappedPlaceholder || unmappedRowKeys.has(r.key)) {
+      deferred.push({ key: r.key, text: r.text })
+      continue
+    }
+    if (r.key === 'id:llm-pi-ai' && unmappedLlmProviders.size > 0) {
+      const { remainingBlock, removed } = splitLlmBlockByProviders(r.text, unmappedLlmProviders)
+      if (removed.length > 0) {
+        for (const item of removed) {
+          deferred.push({ key: `provider:llm-pi-ai/${item.id}`, text: item.snippet })
+        }
+        if (remainingBlock) kept.push({ ...r, text: remainingBlock })
+        continue
+      }
+    }
+    kept.push(r)
+  }
+
   const body = kept.map(r => r.text).join('\n')
   return {
     text: `${preamble}${body}${body && !body.endsWith('\n') ? '\n' : ''}`,
-    deferred: deferred.map(r => ({ key: r.key, text: r.text })),
+    deferred,
   }
 }
-export function skipUnmapped(text, map) {
-  return splitUnmapped(text, map).text
+
+export function skipUnmapped(text, map, rules = []) {
+  return splitUnmapped(text, map, rules).text
 }
 
 /**
- * Re-attach rows this machine deferred at restore time (e.g. the local-model interface on a
- * laptop without models) so a later push from this machine does not drop them from the backup.
+ * 推送时把本机恢复期间暂缓的块/提供方重新拼回待上传的 cordis.patch.yml，
+ * 避免没装本地模型的电脑把云端备份里的本地模型配置删掉。
  */
 export function appendDeferredBlocks(text, deferred) {
-  const present = new Set(parseCordisPatchBlocks(text).rows.map(r => r.key))
-  const missing = Object.entries(deferred || {}).filter(([key]) => !present.has(key))
-  if (!missing.length) return { content: text, added: [] }
-  const base = text && !text.endsWith('\n') ? text + '\n' : text
-  return { content: base + missing.map(([, t]) => t).join('\n') + '\n', added: missing.map(([k]) => k) }
+  const entries = Object.entries(deferred || {})
+  if (!entries.length) return { content: text, added: [] }
+
+  const { preamble, rows } = parseCordisPatchBlocks(text)
+  const presentKeys = new Set(rows.map(r => r.key))
+  const outRows = rows.map(r => ({ ...r }))
+  const added = []
+
+  for (const [key, snippet] of entries) {
+    if (key.startsWith('provider:llm-pi-ai/')) {
+      const provId = key.slice('provider:llm-pi-ai/'.length)
+      const llmIdx = outRows.findIndex(r => r.key === 'id:llm-pi-ai')
+      if (llmIdx >= 0) {
+        const { providers } = parseLlmProviders(outRows[llmIdx].text)
+        if (!providers.some(p => p.id === provId)) {
+          outRows[llmIdx].text = mergeProviderIntoLlmBlock(outRows[llmIdx].text, provId, snippet)
+          added.push(key)
+        }
+      } else {
+        outRows.push({ key: 'id:llm-pi-ai', text: wrapProviderAsLlmBlock(snippet) })
+        presentKeys.add('id:llm-pi-ai')
+        added.push(key)
+      }
+      continue
+    }
+    if (!presentKeys.has(key)) {
+      outRows.push({ key, text: snippet })
+      presentKeys.add(key)
+      added.push(key)
+    }
+  }
+
+  if (!added.length) return { content: text, added: [] }
+  const body = outRows.map(r => r.text).join('\n')
+  return { content: `${preamble}${body}${body && !body.endsWith('\n') ? '\n' : ''}`, added }
 }

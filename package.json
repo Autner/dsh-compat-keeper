@@ -1,7 +1,6 @@
 {
   "name": "@autner/dsh-compat-keeper",
   "version": "0.5.0",
-  "private": true,
   "description": "DeepSeek Harness compatibility keeper: read-only-by-default compatibility audit, opt-in compatibility.json exemptions, manual pause/resume, cross-version update & rollback, local manifest import/export, and zero-credential GitHub workspace snapshot sync.",
   "icon": "assets/logo.svg",
   "license": "MIT",

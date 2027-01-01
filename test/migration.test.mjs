@@ -173,7 +173,8 @@ test('model-only replay leaves newer theme, preferences and package alone',t=>{
  assert.equal(read(join(dir,'toggle.js')),'// new')
  assert.throws(()=>modelSubset(pulled,{}),/目录/)
  pulled.filesMap[y]+='      another-cloud:\n        displayName: demo\n'
- assert.throws(()=>modelSubset(pulled,customPathMap),/其他模型/)
+ const multi=modelSubset(pulled,customPathMap)
+ assert.match(multi.filesMap[y],/local-uncensored:/);assert.doesNotMatch(multi.filesMap[y],/another-cloud:/)
 })
 test('preview warns on legacy guard without changing it',t=>{
  const a=site(t);a.remoteFilesMap[guard]='{"command_tools":["win_bash"]}'

@@ -147,9 +147,12 @@ test('scanner catches x-api-key, access_key, URL query keys and slash-leading se
 test('restore specs: exact npm versions or pinned URLs only', () => {
   assert.doesNotThrow(() => checkRestoreSpecs([
     { name: 'dsh-ops', spec: 'dsh-ops@0.5.13' },
-    { name: 'dsh-plugin-aitoearn', spec: 'github:yikart/AiToEarn#path:/skills/dsh-plugin-aitoearn' },
-    { name: 'dsh-purge-community', spec: 'https://github.com/x/y/releases/download/v1.9.13/dsh-purge-community.tgz' },
+    { name: 'dsh-plugin-aitoearn', spec: 'github:yikart/AiToEarn#becdc3894536684d49f0a8533f1ef21ee21475ca&path:/skills/dsh-plugin-aitoearn', expectedCommit: 'becdc3894536684d49f0a8533f1ef21ee21475ca' },
+    { name: 'dsh-purge-community', spec: 'https://github.com/x/y/releases/download/v1.9.13/dsh-purge-community.tgz', expectedIntegrity: 'sha512-abc' },
   ]))
+  assert.throws(() => checkRestoreSpecs([{ name: 'unpinned-gh', spec: 'github:yikart/AiToEarn#path:/skills/x' }]), /无法锁定/)
+  assert.deepEqual(checkRestoreSpecs([{ name: 'unpinned-gh', spec: 'github:yikart/AiToEarn' }], { unpinnedChoices: { 'unpinned-gh': 'skip' } }).skipped, ['unpinned-gh'])
+  assert.equal(checkRestoreSpecs([{ name: 'unpinned-gh', spec: 'github:yikart/AiToEarn' }], { unpinnedChoices: { 'unpinned-gh': 'latest' } }).toInstall.length, 1)
   assert.throws(() => checkRestoreSpecs([{ name: 'a', spec: null }]), /不能确定原版/)
   assert.throws(() => checkRestoreSpecs([{ name: 'a', spec: 'a@^1.2.0' }]), /不能确定原版/)
   assert.doesNotThrow(() => verifyInstalledSpec({ name: 'a', spec: 'a@1.0.0' }, { name: 'a', version: '1.0.0' }))

@@ -9,7 +9,18 @@
  *   - 永久排除一切登录态、Token、API Key、SSH 私钥、.npmrc、大文件与聊天记录
  *   - 每次恢复前自动落盘 pre-restore 备份并更新独立零依赖离线救援脚本 ~/.dsh/plugin-guard/rescue.mjs
  */
-import { notice, separateTun, keepTun, splitUnmapped } from './machine.js'
+import {
+  notice,
+  separateTun,
+  keepTun,
+  splitUnmapped,
+  detectLinkedBlocks,
+  parseLlmProviders,
+  mergeProviderIntoLlmBlock,
+  wrapProviderAsLlmBlock,
+} from './machine.js'
+import { readProfileLockPins, buildPinnedInstallSpec, URL_SPEC_RE } from './lockfile.js'
+import { validateCordisYaml } from './yaml-check.js'
 import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -210,8 +221,23 @@ export function normalizeSnapshotConfig(raw) {
     const excludeNames = Array.isArray(item.excludeNames)
       ? item.excludeNames.map(e => String(e || '').trim().toLowerCase()).filter(Boolean)
       : []
+    const optionalOnNewMachine = typeof item.optionalOnNewMachine === 'boolean'
+      ? item.optionalOnNewMachine
+      : id === 'uncensored-models'
+    const linkedBlocks = Array.isArray(item.linkedBlocks)
+      ? [...new Set(item.linkedBlocks.map(s => String(s || '').trim()).filter(Boolean))]
+      : null
 
-    extraPaths.push({ id, name, rootPath, mode, includeExts, excludeNames })
+    extraPaths.push({
+      id,
+      name,
+      rootPath,
+      mode,
+      includeExts,
+      excludeNames,
+      optionalOnNewMachine,
+      ...(linkedBlocks !== null ? { linkedBlocks } : {}),
+    })
   }
 
   return { includeCore, includePluginData, extraPaths }
@@ -540,13 +566,25 @@ export function collectLocalSnapshot({
   }
 
   // 3. extraPaths 自定义目录
+  const portablePatchItem = files.find(f => f.path === 'snapshot/profile/cordis.patch.yml')
+  const portablePatchForDetect = portablePatchItem ? separateTun(portablePatchItem.content).clean : ''
+
   for (const rule of cfg.extraPaths) {
     const scan = scanCustomPathRule(rule)
+    const detectedLinks = detectLinkedBlocks(rule, portablePatchForDetect, {
+      fileRelPaths: scan.files.map(f => f.rel),
+    })
+    const linkedBlocks = Array.isArray(rule.linkedBlocks) ? rule.linkedBlocks : detectedLinks
     customRulesMeta.push({
       id: rule.id,
       name: rule.name,
       mode: rule.mode,
-      sourcePathHint: '', includeExts:rule.includeExts, excludeNames:rule.excludeNames,
+      sourcePathHint: '',
+      includeExts: rule.includeExts,
+      excludeNames: rule.excludeNames,
+      optionalOnNewMachine: Boolean(rule.optionalOnNewMachine),
+      linkedBlocks,
+      detectedLinkedBlocks: detectedLinks,
       isSingleFile: Boolean(scan.isSingleFile),
       exists: scan.exists,
       fileCount: scan.files.length,
@@ -591,6 +629,8 @@ export function collectLocalSnapshot({
     fileEntries.push({ path: f.path, size: f.size, sha256: sha })
   }
 
+  const pinnedSpecs = readProfileLockPins(profileDir, deps)
+
   const manifest = {
     schemaVersion: SNAPSHOT_SCHEMA_VERSION,
     capturedAt: new Date().toISOString(),
@@ -598,6 +638,7 @@ export function collectLocalSnapshot({
     platform: process.platform,
     includedModules,
     installedVersions:Object.fromEntries(Object.keys(deps).filter(k=>/^(?:@[\w.-]+\/)?[\w-][\w.-]*$/.test(k)).map(k=>[k,readJsonSafe(path.join(profileDir,'node_modules',k,'package.json'),{})?.version]).filter(([,v])=>v)),
+    pinnedSpecs,
     bundleOrder: bundles,
     pausedPlugins,
     customRules: customRulesMeta,
@@ -658,6 +699,36 @@ ${rescue.toString()}
 rescue(path.join(path.dirname(fileURLToPath(import.meta.url)),'backup'),process.argv[2])
 `)
   return target
+}
+
+/**
+ * 进程内自动回滚：直接复用与 rescue.mjs 相同的逐字节校验与反向还原逻辑，
+ * 把本次恢复覆盖/删除/新建的所有文件还原到恢复前状态。
+ */
+export function rollbackBackup(bakOrGuardDir, backupId = null) {
+  let root
+  let id
+  if (bakOrGuardDir && typeof bakOrGuardDir === 'object' && bakOrGuardDir.destDir) {
+    root = path.dirname(bakOrGuardDir.destDir)
+    id = bakOrGuardDir.backupId
+  } else {
+    root = path.join(String(bakOrGuardDir), 'backup')
+    id = backupId || undefined
+  }
+  rescue(root, id)
+  try {
+    const resolvedId = id || fs.readdirSync(root).filter(k => /^restore-[\dTZ-]+-[a-f0-9]{8}$/.test(k)).sort().reverse()[0]
+    const metaPath = path.join(root, resolvedId, 'backup-meta.json')
+    const meta = readJsonSafe(metaPath, null)
+    if (meta && meta.owner === 'keeper-v2') {
+      meta.rolledBack = true
+      meta.rolledBackAt = new Date().toISOString()
+      writeJsonAtomic(metaPath, meta)
+    }
+    return { ok: true, backupId: resolvedId, restoredCount: meta?.entries?.length || 0 }
+  } catch {
+    return { ok: true, backupId: id || null, restoredCount: 0 }
+  }
 }
 function remember(bak,dest){
   if(bak.meta.entries.some(e=>e.dest===dest))return
@@ -745,12 +816,25 @@ export function planSnapshotRestore({
       const specStr = String(spec || '')
       if (specStr.startsWith('link:') || specStr.startsWith('file:')) {
         linkPlugins.push({ name, spec: specStr })
+      } else if (URL_SPEC_RE.test(specStr)) {
+        const pin = remoteManifest?.pinnedSpecs?.[name] || null
+        const pinnedSpec = pin ? buildPinnedInstallSpec(pin) : null
+        const isPinned = Boolean(pin && (pin.commit || pin.integrity))
+        missingPlugins.push({
+          name,
+          spec: isPinned ? (pinnedSpec || specStr) : specStr,
+          declaredVersion: specStr,
+          isUrlSource: true,
+          pinned: isPinned,
+          unpinned: !isPinned,
+          expectedCommit: pin?.commit || null,
+          expectedIntegrity: pin?.integrity || null,
+          expectedVersion: pin?.version || remoteManifest?.installedVersions?.[name] || null,
+        })
       } else {
-        const exact=remoteManifest?.installedVersions?.[name]||specStr
-        const installSpec = (specStr.startsWith('github:') || specStr.startsWith('git+https://') || specStr.startsWith('https://'))
-          ? specStr
-          : /^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(exact)?name+'@'+exact:null
-        missingPlugins.push({ name, spec: installSpec, declaredVersion: specStr })
+        const exact = remoteManifest?.installedVersions?.[name] || specStr
+        const installSpec = /^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(exact) ? `${name}@${exact}` : null
+        missingPlugins.push({ name, spec: installSpec, declaredVersion: specStr, pinned: Boolean(installSpec) })
       }
     }
   }
@@ -768,10 +852,10 @@ export function planSnapshotRestore({
   let patchMerge = { autoMerged: [], conflicts: [] }
   let deferredPatchBlocks = []
   if (remotePatchPortable !== null) {
-    // 预览与执行一致：依赖本机尚未选择目录的设置块（如本地模型接口）单独列为「暂缓」，不计入合并/冲突
+    // 预览与执行一致：依赖本机尚未选择目录的设置块/提供方单独列为「暂缓」，不计入合并/冲突
     const guess = Object.fromEntries(cfg.extraPaths.map(r => [r.id, r.rootPath]))
-    const split = splitUnmapped(remotePatchPortable, guess)
-    deferredPatchBlocks = split.deferred.map(d => d.key.replace(/^(?:id:|insert:)/, ''))
+    const split = splitUnmapped(remotePatchPortable, guess, remoteManifest?.customRules || [])
+    deferredPatchBlocks = split.deferred.map(d => d.key.replace(/^(?:id:|insert:|provider:llm-pi-ai\/)/, ''))
     patchMerge = mergeCordisPatchYml(basePatchPortable, localPatchPortable, split.text)
   }
 
@@ -779,31 +863,98 @@ export function planSnapshotRestore({
   const localRuleById = new Map(cfg.extraPaths.map(r => [r.id, r]))
   const customMappings = (remoteManifest?.customRules || []).map(rm => {
     const existing = localRuleById.get(rm.id)
-    const suggested = existing?.rootPath
-
-      || ''
+    const suggested = existing?.rootPath || ''
+    const isOptional = typeof rm.optionalOnNewMachine === 'boolean'
+      ? rm.optionalOnNewMachine
+      : rm.id === 'uncensored-models'
     return {
       id: rm.id,
       name: rm.name,
       mode: rm.mode || 'scripts-config',
       fileCount: rm.fileCount || 0,
       isSingleFile: Boolean(rm.isSingleFile),
+      optionalOnNewMachine: isOptional,
+      linkedBlocks: Array.isArray(rm.linkedBlocks) ? rm.linkedBlocks : [],
       suggestedPath: suggested,
-      enabledByDefault: rm.id!=='uncensored-models' && Boolean(suggested),
+      enabledByDefault: !isOptional && Boolean(suggested),
     }
   })
+
+  // 4. 汇总需要用户确认的普通文件选择与「云端已删除」选择（全部默认保留本机，不自动删本地文件）
+  const remoteDeletedPaths = new Set(
+    (remoteManifest?.deletedFiles || []).map(d => d?.path).filter(Boolean)
+  )
+  const fileChoices = []
+  const seenChoice = new Set()
+  for (const a of diff.actions) {
+    if (a.path === 'snapshot/profile/cordis.patch.yml' || a.action === 'skip' || a.action === 'same') continue
+    if (a.remoteDeleted) {
+      fileChoices.push({
+        key: a.path,
+        label: a.path,
+        kind: 'remote-deleted',
+        reason: '云端已删除此文件（默认保留本机；选「同步删除」会先留底再删）',
+        chosen: null,
+      })
+      seenChoice.add(a.path)
+      continue
+    }
+    if (a.action === 'keep') {
+      // 无基线或仅本机存在但云端显式记录了删除墓碑的文件：给出可选删除提示
+      if (remoteDeletedPaths.has(a.path) && localSnap.digests[a.path] && !Object.hasOwn(remoteFilesMap, a.path)) {
+        fileChoices.push({
+          key: a.path,
+          label: a.path,
+          kind: 'remote-deleted',
+          reason: '云端已记录删除此文件（默认保留本机）',
+          chosen: null,
+        })
+        seenChoice.add(a.path)
+      }
+      continue
+    }
+    if (
+      (a.action === 'conflict' || a.path === 'snapshot/safety/rule.json' || a.path.startsWith('snapshot/custom/') || a.path.startsWith('snapshot/plugin-data/')) &&
+      Object.hasOwn(remoteFilesMap, a.path)
+    ) {
+      fileChoices.push({
+        key: a.path,
+        label: a.path,
+        kind: a.action === 'conflict' ? 'conflict' : 'optional',
+        chosen: null,
+      })
+      seenChoice.add(a.path)
+    }
+  }
+  // 额外检查：本地改过但云端已删除的文件（在 diff 中是 conflict 且 remoteFilesMap 中不存在）
+  for (const a of diff.actions) {
+    if (seenChoice.has(a.path)) continue
+    if (a.action === 'conflict' && !Object.hasOwn(remoteFilesMap, a.path) && localSnap.digests[a.path]) {
+      fileChoices.push({
+        key: a.path,
+        label: a.path,
+        kind: 'remote-deleted',
+        conflictWithLocalEdit: true,
+        reason: '云端已删除此文件，但本机也有改动（默认保留本机）',
+        chosen: null,
+      })
+      seenChoice.add(a.path)
+    }
+  }
 
   return {
     diff,
     missingPlugins,
+    unpinnedPlugins: missingPlugins.filter(p => p.unpinned),
     linkPlugins,
     pausedPlugins: Array.isArray(remoteManifest?.pausedPlugins) ? remoteManifest.pausedPlugins : [],
     patchAutoMergedCount: patchMerge.autoMerged.length,
     machineNotice:notice,
     hasDeferredModels:customMappings.some(r=>r.id==='uncensored-models'),
+    optionalDirectories: customMappings.filter(r => !r.isSingleFile),
     deferredPatchBlocks,
     oldGuard: /"win_bash"/.test(remoteFilesMap['snapshot/safety/rule.json']||'') && !/"ops_bash"/.test(remoteFilesMap['snapshot/safety/rule.json']||''),
-    fileChoices: diff.actions.filter(a=>a.path!=='snapshot/profile/cordis.patch.yml' && a.action!=='skip' && a.action!=='same' && (a.action==='conflict'||a.path==='snapshot/safety/rule.json'||a.path.startsWith('snapshot/custom/')||a.path.startsWith('snapshot/plugin-data/')) && a.action!=='keep' && Object.hasOwn(remoteFilesMap,a.path)).map(a=>({key:a.path,label:a.path,chosen:null})),
+    fileChoices,
     patchConflicts: patchMerge.conflicts.map(({localText,remoteText,...rest})=>rest),
     customMappings,
     remoteMeta: {
@@ -818,23 +969,82 @@ export function planSnapshotRestore({
 /**
  * 执行恢复写入（不包含 pnpm 插件安装，插件安装由上层 4 步任务编排器调用）
  */
-// Narrow recovery for this profile: do not replay the rest of the old desktop.
-export function modelSubset(pulled,customPathMap){
-  const id='uncensored-models', file='snapshot/profile/cordis.patch.yml'
-  if(!customPathMap?.[id]||!pulled.manifest.includedModules?.includes('custom:'+id))throw Error('请选择本地模型目录')
-  const rules=pulled.manifest.customRules.filter(r=>r.id===id)
-  if(rules.length!==1 ||rules[0].isSingleFile)throw Error('存档里没有可用的模型目录')
-  const filesMap=Object.fromEntries(Object.entries(pulled.filesMap).filter(([k])=>k.startsWith('snapshot/custom/'+id+'/')))
-  if(!Object.keys(filesMap).length)throw Error('存档没有本地模型脚本')
-  const rows=parseCordisPatchBlocks(pulled.filesMap[file]||'').rows.filter(r=>{
-    if(r.key==='insert:dsh-local-web-toggle'&&r.text.includes('{{EXTRA:'+id+'}}'))return true
-    if(r.key!=='id:llm-pi-ai'||!/^      local-uncensored:\s*$/m.test(r.text))return false
-    if(r.text.split('\n').some(l=>/^      [^ #]/.test(l)&&!/^      local-uncensored:/.test(l)))throw Error('同一设置还包含其他模型，请单独核对')
-    return true
-  })
-  if(!rows.some(r=>r.key==='id:llm-pi-ai'))throw Error('此存档没有当前方案的模型接口')
-  filesMap[file]=rows.map(r=>r.text).join('\n')+'\n'
-  return {filesMap,manifest:{includedModules:['core','custom:'+id],customRules:rules}}
+/**
+ * 通用「按目录单独补回」：只提取指定自定义目录的文件与它在 cordis.patch.yml 中关联的配置块/模型提供方，
+ * 不动 DSH 的主题、其他插件与其他提供方设置。
+ */
+export function directorySubset(pulled, ruleId, targetPath) {
+  const id = String(ruleId || '').trim()
+  const file = 'snapshot/profile/cordis.patch.yml'
+  if (!id || !targetPath || !pulled?.manifest?.includedModules?.includes('custom:' + id)) {
+    throw Error('请先选择要补回的目录及本机目标路径')
+  }
+  const rules = (pulled.manifest.customRules || []).filter(r => r.id === id)
+  if (rules.length !== 1) throw Error('存档里没有找到对应的目录规则：' + id)
+  const rule = rules[0]
+  const filesMap = Object.fromEntries(
+    Object.entries(pulled.filesMap || {}).filter(([k]) => k.startsWith('snapshot/custom/' + id + '/'))
+  )
+  if (!Object.keys(filesMap).length) throw Error('存档里该目录没有可恢复的文件：' + (rule.name || id))
+
+  // 提取该目录在 cordis.patch.yml 中关联的块（含细粒度 llm-pi-ai 提供方）
+  const remotePatch = pulled.filesMap?.[file] || ''
+  const linked = Array.isArray(rule.linkedBlocks) && rule.linkedBlocks.length > 0
+    ? rule.linkedBlocks
+    : detectLinkedBlocks(rule, remotePatch, { fileRelPaths: Object.keys(filesMap).map(k => k.slice(('snapshot/custom/' + id + '/').length)) })
+
+  const linkedRowKeys = new Set(linked.filter(l => !l.startsWith('provider:llm-pi-ai/')))
+  const linkedProviders = new Set(
+    linked.filter(l => l.startsWith('provider:llm-pi-ai/')).map(l => l.slice('provider:llm-pi-ai/'.length))
+  )
+
+  const extractedRows = []
+  const providerSnippets = {}
+  const marker = `{{EXTRA:${id}}}`
+  for (const r of parseCordisPatchBlocks(remotePatch).rows) {
+    if (r.text.includes(marker) || linkedRowKeys.has(r.key)) {
+      extractedRows.push(r.text)
+      continue
+    }
+    if (r.key === 'id:llm-pi-ai' && linkedProviders.size > 0) {
+      const { providers } = parseLlmProviders(r.text)
+      for (const p of providers) {
+        if (linkedProviders.has(p.id)) {
+          providerSnippets[p.id] = p.text
+        }
+      }
+    }
+  }
+  const providerEntries = Object.values(providerSnippets)
+  if (providerEntries.length > 0) {
+    extractedRows.push(wrapProviderAsLlmBlock(providerEntries.join('\n')))
+  }
+  if (extractedRows.length > 0) {
+    filesMap[file] = extractedRows.join('\n') + '\n'
+  }
+  return {
+    filesMap,
+    manifest: {
+      includedModules: [...(extractedRows.length > 0 ? ['core'] : []), 'custom:' + id],
+      customRules: rules,
+      _subsetProviderMerge: Object.keys(providerSnippets).length > 0 ? providerSnippets : null,
+    },
+  }
+}
+
+// 向后兼容旧名称：保留对「仅补回本地模型」的快捷调用
+export function modelSubset(pulled, customPathMap) {
+  const id = 'uncensored-models'
+  if (!customPathMap?.[id] || !pulled?.manifest?.includedModules?.includes('custom:' + id)) {
+    throw Error('请选择本地模型目录')
+  }
+  const rules = (pulled.manifest.customRules || []).filter(r => r.id === id)
+  if (rules.length !== 1 || rules[0].isSingleFile) throw Error('存档里没有可用的模型目录')
+  const sub = directorySubset(pulled, id, customPathMap[id])
+  if (!sub.filesMap['snapshot/profile/cordis.patch.yml'] || !/local-uncensored:/.test(sub.filesMap['snapshot/profile/cordis.patch.yml'])) {
+    throw Error('此存档没有当前方案的模型接口')
+  }
+  return sub
 }
 export function writeRestoredSnapshotFiles({
   dshHome,
@@ -849,6 +1059,7 @@ export function writeRestoredSnapshotFiles({
   includePluginData = true,
   homeDir = os.homedir(),
   builtinPackages = null,
+  _beforeWrite = null,
 }) {
   const cfg = normalizeSnapshotConfig(snapshotConfig)
   const plan=planSnapshotRestore({dshHome,profileDir,guardDir,snapshotConfig,baseline,remoteManifest,remoteFilesMap,homeDir})
@@ -876,9 +1087,17 @@ export function writeRestoredSnapshotFiles({
     if(queue.has(k))throw Error('重复的还原目标')
     if(/\{\{EXTRA:[^}]+\}\}/.test(data))throw Error('存在未指定的路径')
     remember(bak,dest)
-    queue.set(k,{dest,data})
+    queue.set(k,{dest,data,delete:false})
+  }
+  const stageDelete=(dest)=>{
+    const k=foldCase(path.resolve(dest))
+    if(queue.has(k))throw Error('重复的还原目标')
+    if(!fs.existsSync(dest))return
+    remember(bak,dest)
+    queue.set(k,{dest,data:null,delete:true})
   }
   const written = []
+  const deleted = []
   const skippedUnsafe = []
   const deferredPatchBlocks = {}
   const integrated = new Set()
@@ -938,13 +1157,38 @@ export function writeRestoredSnapshotFiles({
     const replacements = buildPathReplacements({ homeDir, dshHome, extraPaths: cfg.extraPaths })
     const localPatchPortable = encodePortableText(separateTun(localPatchRaw).clean, replacements)
     // 与预览同一口径：本机已配置的自定义目录视为已映射，只有本机确实没有的目录才暂缓
-    const remoteSplit = splitUnmapped(separateTun(remotePatchPortable).clean, {...Object.fromEntries(cfg.extraPaths.map(r=>[r.id,r.rootPath])),...activeExtraMap})
+    const effectiveMap = {...Object.fromEntries(cfg.extraPaths.map(r=>[r.id,r.rootPath])),...activeExtraMap}
+    const remoteSplit = splitUnmapped(separateTun(remotePatchPortable).clean, effectiveMap, remoteManifest?.customRules || [])
     for (const d of remoteSplit.deferred) deferredPatchBlocks[d.key] = d.text
+
+    // 若是「按目录单独补回」且本机已有 id:llm-pi-ai 块（含其他提供方），先按提供方细粒度合并，不覆盖其他提供方
+    let patchRemoteForMerge = remoteSplit.text
+    const subsetProviders = remoteManifest?._subsetProviderMerge
+    if (subsetProviders && Object.keys(subsetProviders).length > 0) {
+      const localLlm = parseCordisPatchBlocks(localPatchPortable).rows.find(r => r.key === 'id:llm-pi-ai')
+      if (localLlm) {
+        let mergedLlmText = localLlm.text
+        for (const [provId, snippet] of Object.entries(subsetProviders)) {
+          mergedLlmText = mergeProviderIntoLlmBlock(mergedLlmText, provId, snippet)
+        }
+        const remParsed = parseCordisPatchBlocks(remoteSplit.text)
+        const replacedRows = remParsed.rows.map(r => (r.key === 'id:llm-pi-ai' ? { ...r, text: mergedLlmText } : r))
+        const body = replacedRows.map(r => r.text).join('\n')
+        patchRemoteForMerge = `${remParsed.preamble}${body}${body && !body.endsWith('\n') ? '\n' : ''}`
+      }
+    }
+
     const merged = mergeCordisPatchYml(
       baseline?.cordisPatchBase ? separateTun(baseline.cordisPatchBase).clean : null,
       localPatchPortable,
-      remoteSplit.text,
-      conflictResolutions
+      patchRemoteForMerge,
+      {
+        ...conflictResolutions,
+        // 按目录单独补回的提供方已与本机其他提供方合并，采用合并后的 llm-pi-ai 块
+        ...(subsetProviders && Object.keys(subsetProviders).length > 0 && conflictResolutions['id:llm-pi-ai'] !== 'local'
+          ? { 'id:llm-pi-ai': 'remote' }
+          : {}),
+      }
     )
     // 新的三方基线 = 本次对齐过的云端版本（去掉本机暂缓的块），之后本机的改动才会被正确识别为「本机新改」
     finalPatchPortableForBase = remoteSplit.text
@@ -1038,6 +1282,44 @@ export function writeRestoredSnapshotFiles({
     }
   }
 
+  // 4b. 处理用户在恢复预览中明确选择「同步删除」的云端已删文件（默认保留，只有显式选择 delete/remote 才先留底再删）
+  const resolveLocalTargetForSnapPath = snapPath => {
+    if (snapPath === 'snapshot/safety/rule.json') return { root: homeDir, rel: '.cc-safety-net/rules/rule.json' }
+    if (snapPath.startsWith('snapshot/skills/agents/')) return { root: path.join(homeDir, '.agents', 'skills'), rel: snapPath.slice('snapshot/skills/agents/'.length) }
+    if (snapPath.startsWith('snapshot/skills/dsh/')) return { root: path.join(dshHome, 'skills'), rel: snapPath.slice('snapshot/skills/dsh/'.length) }
+    if (snapPath === 'snapshot/plugin-data/mnemon/runtime/USER.md') return { root: homeDir, rel: '.mnemon/runtime/USER.md' }
+    if (snapPath === 'snapshot/plugin-data/dsh-purge/tuning.json') return { root: path.join(dshHome, 'dsh-purge'), rel: 'tuning.json' }
+    if (snapPath === 'snapshot/plugin-data/storages/workspace.json') return { root: path.join(dshHome, 'storages'), rel: 'workspace.json' }
+    if (snapPath.startsWith('snapshot/plugin-data/mnemon/documents/')) return { root: path.join(homeDir, '.mnemon', 'documents'), rel: snapPath.slice('snapshot/plugin-data/mnemon/documents/'.length) }
+    if (snapPath.startsWith('snapshot/custom/')) {
+      const rest = snapPath.slice('snapshot/custom/'.length)
+      const slash = rest.indexOf('/')
+      if (slash <= 0) return null
+      const ruleId = rest.slice(0, slash)
+      const rel = rest.slice(slash + 1)
+      const destRoot = activeExtraMap[ruleId] || cfg.extraPaths.find(r => r.id === ruleId)?.rootPath
+      if (!destRoot) return null
+      return { root: destRoot, rel }
+    }
+    return null
+  }
+  const confirmedRemoteDeletes = new Set()
+  for (const fc of plan.fileChoices || []) {
+    if (fc.kind !== 'remote-deleted') continue
+    const pick = conflictResolutions[fc.key]
+    if (pick !== 'delete' && pick !== 'remote') continue
+    const loc = resolveLocalTargetForSnapPath(fc.key)
+    if (!loc) continue
+    if (/(?:^|\/)\.\.?(?:\/|$)|[\\:]/.test(loc.rel) || path.isAbsolute(loc.rel)) continue
+    const targetAbs = path.join(loc.root, ...loc.rel.split('/'))
+    if (checkSafeWriteTarget(loc.root, targetAbs)) continue
+    if (fs.existsSync(targetAbs) && fs.lstatSync(targetAbs).isFile()) {
+      stageDelete(targetAbs)
+      deleted.push(fc.key)
+      confirmedRemoteDeletes.add(fc.key)
+    }
+  }
+
   // 5. 把新映射的自定义目录合并进本机 snapshotConfig，方便下次本机直接推送
   const nextExtraPaths = [...cfg.extraPaths]
   for (const rm of remoteManifest?.customRules || []) {
@@ -1051,6 +1333,8 @@ export function writeRestoredSnapshotFiles({
       mode: rm.mode || 'scripts-config',
       includeExts: rm.includeExts||[],
       excludeNames: rm.excludeNames||[],
+      optionalOnNewMachine: typeof rm.optionalOnNewMachine === 'boolean' ? rm.optionalOnNewMachine : rm.id === 'uncensored-models',
+      ...(Array.isArray(rm.linkedBlocks) ? { linkedBlocks: rm.linkedBlocks } : {}),
     }
     if (idx >= 0) nextExtraPaths[idx] = { ...nextExtraPaths[idx], ...entry }
     else nextExtraPaths.push(entry)
@@ -1061,27 +1345,49 @@ export function writeRestoredSnapshotFiles({
     extraPaths: nextExtraPaths,
   })
 
+  // 阶段 1：写入前全量内存演练与格式校验（不改任何本机文件）
   const patch=queue.get(foldCase(path.resolve(profileDir,'cordis.patch.yml')))
-  if(patch){
+  if(patch && !patch.delete){
+    const ymlCheck = validateCordisYaml(patch.data, profileDir)
+    if (!ymlCheck.ok) throw Error('还原后的 cordis.patch.yml 语法校验失败，已中止写入：' + ymlCheck.error)
     for(const m of patch.data.matchAll(/^\s*name:\s*["']?([^'"\r\n]+?\.m?js)['"]?\s*$/gm)){
       if(path.isAbsolute(m[1])&&!fs.existsSync(m[1])&&!queue.has(foldCase(path.resolve(m[1]))))throw Error('请先准备配置所需的本地脚本：'+path.basename(m[1]))
     }
   }
-  for(const {dest,data} of queue.values()){
+  for(const item of queue.values()){
+    if (item.delete) continue
+    const { dest, data } = item
+    if (/(?:^|[\\/])cordis\.patch\.ya?ml$/i.test(dest)) {
+      const ymlCheck = validateCordisYaml(data, profileDir)
+      if (!ymlCheck.ok) throw Error('还原后的 YAML 语法校验失败（' + path.basename(dest) + '）：' + ymlCheck.error)
+    }
     if(!/\.json$/i.test(dest))continue
     try{JSON.parse(data.replace(/^\uFEFF/,''))}catch{throw Error('还原后的 JSON 格式无效：'+path.basename(dest))}
   }
-  for(const {dest,data} of queue.values()){
-    writeFileAtomic(dest,data)
-    if(fs.readFileSync(dest,'utf8')!==data)throw Error('还原回读不一致：'+path.basename(dest))
+
+  // 阶段 3：事务化写入/删除，任何一步失败立即进程内自动回滚全部已改动文件
+  let writeIdx = 0
+  try {
+    for (const item of queue.values()) {
+      if (typeof _beforeWrite === 'function') _beforeWrite(item, writeIdx)
+      writeIdx++
+      if (item.delete) {
+        if (fs.existsSync(item.dest)) fs.unlinkSync(item.dest)
+        continue
+      }
+      writeFileAtomic(item.dest, item.data)
+      if (fs.readFileSync(item.dest, 'utf8') !== item.data) throw Error('还原回读不一致：' + path.basename(item.dest))
+    }
+  } catch (writeErr) {
+    try { rollbackBackup(bak) } catch { /* leave backup intact for offline rescue */ }
+    throw writeErr
   }
   // 重新采集一次本机摘要作为新的三方同步基线
   const postSnap = collectLocalSnapshot({ dshHome, profileDir, guardDir, snapshotConfig: updatedConfig, homeDir })
-  // 基线记录「本次已经核对过的云端版本」。选择保留本机或自动合并的文件，之后推送时被视为本机的新修改，
-  // 而不是永远卡在「同一文件有未解决差异」。本机未映射、未恢复的模块不记入，避免以后无声覆盖。
   // 只有本次真正写入、内容相同、或用户明确选择「保留本机」的文件才算已同步；
   // 默认未选、暂缓或被跳过的文件保持旧基线，下次推送会要求先核对，不会把云端更新的版本无声覆盖。
   const nextBaseFiles = {...baseline?.files}
+  for (const dp of confirmedRemoteDeletes) delete nextBaseFiles[dp]
   for(const [p,c] of Object.entries(requestedFiles)){
     if(!p.startsWith('snapshot/')||p==='snapshot/manifest.json'||typeof c!=='string')continue
     if(integrated.has(p)||decisions.get(p)==='same'||explicitChoices[p]==='local')nextBaseFiles[p]=digestFileContent(p,c)
@@ -1114,6 +1420,7 @@ export function writeRestoredSnapshotFiles({
   return {
     backup:bak,
     written,
+    deleted,
     skippedUnsafe,
     deferredDependencies,
     deferredPatchBlocks: Object.keys(deferredPatchBlocks),

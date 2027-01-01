@@ -246,6 +246,7 @@ export async function pushSnapshotToGithub({
   pluginsMd = '',
   manifest,
   files = [],
+  deletePaths = [],
   message = '',
   expectedHead, baselineFiles,
   fetchImpl = fetch,
@@ -293,7 +294,11 @@ export async function pushSnapshotToGithub({
     }
   }
 
-  // 2. 准备本次要写入的所有文件（plugins.md + snapshot/manifest.json + snapshot/**）
+  // 2. 准备本次要写入的所有文件（plugins.md + snapshot/manifest.json + snapshot/**）与显式删除项
+  const safeDeletes = [...new Set((deletePaths || [])
+    .map(p => String(p || '').replace(/\\/g, '/').trim())
+    .filter(p => p.startsWith('snapshot/') && p !== 'snapshot/manifest.json'))]
+  const treeDeletions = []
   const previous=existingBlobs.get('snapshot/manifest.json')
   if(!previous && expectedHead)throw Error('原有备份清单已经消失，请先核对')
   if(previous){
@@ -304,11 +309,26 @@ export async function pushSnapshotToGithub({
     if(!Array.isArray(old.files)||!Array.isArray(old.includedModules)||old.files.some(f=>!existingBlobs.has(f.path)))throw Error('旧清单不完整')
     const index=new Map(old.files.map(f=>[f.path,f]))
     if([...existingBlobs.keys()].some(k=>k!=='snapshot/manifest.json'&&k.startsWith('snapshot/')&&moduleOfSnapshotPath(k)!=='other'&&!index.has(k)))throw Error('备份有未登记文件，先核对旧清单')
+    // 处理显式勾选的删除项：若另一台电脑改过该文件，则拒绝删除并要求先拉取核对
+    const tombstones = new Map((old.deletedFiles || []).map(d => [d.path, d]))
+    const uploadedPaths = new Set(files.map(f => f.path))
+    for (const dp of safeDeletes) {
+      if (uploadedPaths.has(dp)) continue
+      const prev = index.get(dp)
+      if (!prev) continue
+      if (baselineFiles !== undefined && baselineFiles?.[dp] !== prev.sha256) {
+        throw Error('另一台电脑修改了该文件，已阻止删除，请先拉取核对：' + dp)
+      }
+      index.delete(dp)
+      tombstones.set(dp, { path: dp, deletedAt: new Date().toISOString(), prevSha: prev.sha256 })
+      treeDeletions.push({ path: dp, mode: '100644', type: 'blob', sha: null })
+    }
     for(const f of files){
       const prev=index.get(f.path)
       const sha256=digestFileContent(f.path,f.content)
       if(prev&&prev.sha256!==sha256&&baselineFiles!==undefined&&baselineFiles?.[f.path]!==prev.sha256)throw Error('同一文件有未解决差异，请先核对：'+f.path)
       index.set(f.path,{path:f.path,size:Buffer.byteLength(f.content),sha256})
+      tombstones.delete(f.path)
     }
     const core=manifest.includedModules.includes('core')
     const rules=new Map((old.customRules||[]).map(r=>[r.id,{...r,sourcePathHint:'',error:null}]))
@@ -316,8 +336,9 @@ export async function pushSnapshotToGithub({
     manifest={...manifest,files:[...index.values()],totalFiles:index.size,
       totalBytes:[...index.values()].reduce((n,f)=>n+Number(f.size||0),0),
       includedModules:[...new Set([...old.includedModules,...manifest.includedModules])],
-      customRules:[...rules.values()]}
-    if(!core)for(const key of ['bundleOrder','pausedPlugins','installedVersions'])manifest[key]=old[key]
+      customRules:[...rules.values()],
+      deletedFiles:[...tombstones.values()].slice(-200)}
+    if(!core)for(const key of ['bundleOrder','pausedPlugins','installedVersions','pinnedSpecs'])if(old[key]!==undefined)manifest[key]=old[key]
     if(!core)pluginsMd=null
   }
   const manifestJson = `${JSON.stringify(manifest, null, 2)}\n`
@@ -360,11 +381,11 @@ export async function pushSnapshotToGithub({
   })
   await Promise.all(workers)
 
-  // 4. 基于原目录增量更新，不删除未提交文件。
+  // 4. 基于原目录增量更新，仅删除本次明确确认的条目。
   const createTreeRes = await ghJson(`${baseUrl}/git/trees`, {
     method: 'POST',
     headers,
-    body: JSON.stringify({ base_tree:baseTreeSha,tree: newTreeEntries }),
+    body: JSON.stringify({ base_tree:baseTreeSha,tree: [...newTreeEntries, ...treeDeletions] }),
   }, { fetchImpl })
   if (!createTreeRes.ok || !createTreeRes.data?.sha) {
     throw new Error(`创建远端文件树失败 (HTTP ${createTreeRes.status}): ${createTreeRes.data?.message || ''}`)
@@ -406,8 +427,121 @@ export async function pushSnapshotToGithub({
     message: commitMsg,
     uploadedCount,
     reusedCount,
+    deletedCount: treeDeletions.length,
+    deletedPaths: treeDeletions.map(d => d.path),
     totalFiles: desired.length,
     pushedAt: new Date().toISOString(),
+  }
+}
+
+/**
+ * 显式从云端最新快照中删除指定文件（例如误传的文件）。
+ * 会同步更新 snapshot/manifest.json 并写入墓碑记录，防止静默删错。
+ */
+export async function deleteSnapshotFilesFromGithub({
+  token,
+  owner,
+  repoName = DEFAULT_PRIVATE_REPO,
+  deletePaths = [],
+  expectedHead,
+  message = '',
+  fetchImpl = fetch,
+}) {
+  const targets = [...new Set((deletePaths || [])
+    .map(p => String(p || '').replace(/\\/g, '/').trim())
+    .filter(p => p.startsWith('snapshot/') && p !== 'snapshot/manifest.json'))]
+  if (!targets.length) throw new Error('未指定要从云端删除的快照文件路径')
+
+  const repo = await ensurePrivatePluginsRepo(token, owner, repoName, { fetchImpl, readOnly: true })
+  const branch = repo.defaultBranch || 'main'
+  const baseUrl = `${GH_API}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}`
+  const headers = ghHeaders(token)
+
+  const refRes = await ghJson(`${baseUrl}/git/ref/heads/${encodeURIComponent(branch)}`, { headers }, { fetchImpl })
+  if (!refRes.ok || !refRes.data?.object?.sha) throw new Error(`读取远端分支失败 (HTTP ${refRes.status})`)
+  const headCommitSha = refRes.data.object.sha
+  if (expectedHead && expectedHead !== headCommitSha) {
+    throw new Error('云端已有新提交，请刷新后再删除')
+  }
+
+  const commitRes = await ghJson(`${baseUrl}/git/commits/${headCommitSha}`, { headers }, { fetchImpl })
+  if (!commitRes.ok || !commitRes.data?.tree?.sha) throw new Error(`读取远端提交树失败 (HTTP ${commitRes.status})`)
+  const baseTreeSha = commitRes.data.tree.sha
+
+  const treeRes = await ghJson(`${baseUrl}/git/trees/${baseTreeSha}?recursive=1`, { headers }, { fetchImpl })
+  if (!treeRes.ok || treeRes.data?.truncated || !Array.isArray(treeRes.data?.tree)) {
+    throw new Error('读取云端目录失败或内容不完整，未删除')
+  }
+  const existingBlobs = new Map()
+  for (const item of treeRes.data.tree) {
+    if (item.type === 'blob' && item.path) existingBlobs.set(item.path, item.sha)
+  }
+  const manSha = existingBlobs.get('snapshot/manifest.json')
+  if (!manSha) throw new Error('云端没有找到 snapshot/manifest.json')
+  const manRes = await ghJson(`${baseUrl}/git/blobs/${manSha}`, { headers }, { fetchImpl })
+  if (!manRes.ok || typeof manRes.data?.content !== 'string') throw new Error('无法读取云端清单')
+  const old = JSON.parse(Buffer.from(manRes.data.content, 'base64').toString('utf8'))
+
+  const index = new Map((old.files || []).map(f => [f.path, f]))
+  const tombstones = new Map((old.deletedFiles || []).map(d => [d.path, d]))
+  const removed = []
+  const treeEntries = []
+  for (const p of targets) {
+    if (!index.has(p) && !existingBlobs.has(p)) continue
+    const prev = index.get(p)
+    index.delete(p)
+    tombstones.set(p, { path: p, deletedAt: new Date().toISOString(), prevSha: prev?.sha256 || null })
+    if (existingBlobs.has(p)) treeEntries.push({ path: p, mode: '100644', type: 'blob', sha: null })
+    removed.push(p)
+  }
+  if (!removed.length) throw new Error('云端最新快照中不存在指定文件')
+
+  const nextManifest = {
+    ...old,
+    capturedAt: new Date().toISOString(),
+    files: [...index.values()],
+    totalFiles: index.size,
+    totalBytes: [...index.values()].reduce((n, f) => n + Number(f.size || 0), 0),
+    deletedFiles: [...tombstones.values()].slice(-200),
+  }
+  const manifestJson = `${JSON.stringify(nextManifest, null, 2)}\n`
+  const blobRes = await ghJson(`${baseUrl}/git/blobs`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ content: Buffer.from(manifestJson, 'utf8').toString('base64'), encoding: 'base64' }),
+  }, { fetchImpl })
+  if (!blobRes.ok || !blobRes.data?.sha) throw new Error(`上传清单失败 (HTTP ${blobRes.status})`)
+  treeEntries.push({ path: 'snapshot/manifest.json', mode: '100644', type: 'blob', sha: blobRes.data.sha })
+
+  const createTreeRes = await ghJson(`${baseUrl}/git/trees`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ base_tree: baseTreeSha, tree: treeEntries }),
+  }, { fetchImpl })
+  if (!createTreeRes.ok || !createTreeRes.data?.sha) throw new Error(`创建远端文件树失败 (HTTP ${createTreeRes.status})`)
+
+  const commitMsg = String(message || '').trim() || `chore: remove ${removed.length} file(s) from DSH snapshot`
+  const createCommitRes = await ghJson(`${baseUrl}/git/commits`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ message: commitMsg, tree: createTreeRes.data.sha, parents: [headCommitSha] }),
+  }, { fetchImpl })
+  if (!createCommitRes.ok || !createCommitRes.data?.sha) throw new Error(`创建提交失败 (HTTP ${createCommitRes.status})`)
+  const newCommitSha = createCommitRes.data.sha
+
+  const patchRefRes = await ghJson(`${baseUrl}/git/refs/heads/${encodeURIComponent(branch)}`, {
+    method: 'PATCH',
+    headers,
+    body: JSON.stringify({ sha: newCommitSha, force: false }),
+  }, { fetchImpl })
+  if (!patchRefRes.ok) throw new Error(`更新远端分支失败 (HTTP ${patchRefRes.status})`)
+
+  return {
+    repo: repo.fullName,
+    branch,
+    commitSha: newCommitSha,
+    shortSha: newCommitSha.slice(0, 7),
+    removed,
   }
 }
 

@@ -586,17 +586,20 @@ window.__ModuleLoader__.load({
       const [snapDrawer, setSnapDrawer] = useState(null) // null | 'push' | 'pull' | 'scope'
       const [pushPreview, setPushPreview] = useState(null)
       const [pushNote, setPushNote] = useState('')
+      const [confirmDeletes, setConfirmDeletes] = useState({})
       const [pullHistory, setPullHistory] = useState([])
       const [selectedCommitSha, setSelectedCommitSha] = useState('')
       const [pullPreview, setPullPreview] = useState(null)
       const [conflictChoices, setConflictChoices] = useState({})
-      const [modelsOnly,setModelsOnly]=useState(false)
+      const [unpinnedChoices, setUnpinnedChoices] = useState({})
+      const [onlyDirectoryId, setOnlyDirectoryId] = useState('')
       const [customPathMap, setCustomPathMap] = useState({})
       const [snapRestoreJob, setSnapRestoreJob] = useState(null)
       const [showAddRule, setShowAddRule] = useState(false)
       const [newRuleName, setNewRuleName] = useState('')
       const [newRulePath, setNewRulePath] = useState('')
       const [newRuleMode, setNewRuleMode] = useState('scripts-config')
+      const [newRuleOptional, setNewRuleOptional] = useState(false)
       const [newRuleInclude, setNewRuleInclude] = useState('.py, .js, .json, .yml, .ps1, .bat, .ini')
       const [newRuleExclude, setNewRuleExclude] = useState('.log, .gguf, engine, __pycache__')
       const [dirPreview, setDirPreview] = useState(null)
@@ -712,11 +715,15 @@ window.__ModuleLoader__.load({
       const gh = state.github || { connected: false }
       const counts = {
         all: plugins.length,
+        active: plugins.filter(p => p.status === 'native' || p.status === 'bridged').length,
+        disabled: plugins.filter(p => p.status === 'disabled').length,
+        quarantined: plugins.filter(p => p.status === 'paused').length,
+        broken: plugins.filter(p => p.status === 'issue').length,
         red: plugins.filter(p => p.status === 'paused' || p.status === 'issue').length,
         bridged: plugins.filter(p => p.status === 'bridged').length,
         native: plugins.filter(p => p.status === 'native').length,
       }
-      const rank = s => (s === 'issue' ? 0 : s === 'paused' ? 1 : s === 'bridged' ? 2 : 3)
+      const rank = s => (s === 'issue' ? 0 : s === 'paused' ? 1 : s === 'bridged' ? 2 : s === 'native' ? 3 : 4)
       const rows = plugins
         .filter(p => filter === 'all' || (filter === 'red' ? (p.status === 'paused' || p.status === 'issue') : p.status === filter))
         .slice()
@@ -1008,6 +1015,7 @@ window.__ModuleLoader__.load({
           try {
             const r = await apiCall('POST', '/snapshot/push-preview', {})
             setPushPreview(r)
+            setConfirmDeletes({})
           } catch (e) { setNotice(`生成推送预览失败：${e.message}`) } finally { setBusy(false) }
         } else if (target === 'pull') {
           setBusy(true)
@@ -1017,10 +1025,12 @@ window.__ModuleLoader__.load({
               apiCall('POST', '/snapshot/pull-preview', { commitSha: selectedCommitSha || null }),
             ])
             setPullHistory(hist.commits || [])
-            setModelsOnly(false);setPullPreview(preview)
-            const initChoices = {}
-            for (const c of preview.patchConflicts || []) initChoices[c.key] = c.chosen || 'local'
-            setConflictChoices(initChoices)
+            setOnlyDirectoryId('')
+            setPullPreview(preview)
+            setConflictChoices({})
+            const initUnpinned = {}
+            for (const u of preview.unpinnedPlugins || []) initUnpinned[u.name] = 'skip'
+            setUnpinnedChoices(initUnpinned)
             const initMap = {}
             for (const m of preview.customMappings || []) {
               if (m.enabledByDefault && m.suggestedPath) initMap[m.id] = m.suggestedPath
@@ -1038,16 +1048,27 @@ window.__ModuleLoader__.load({
         setBusy(true); setNotice('')
         try {
           const preview = await apiCall('POST', '/snapshot/pull-preview', { commitSha: sha || null })
-          setModelsOnly(false);setPullPreview(preview)
-          const initChoices = {}
-          for (const c of preview.patchConflicts || []) initChoices[c.key] = c.chosen || 'local'
-          setConflictChoices(initChoices)
+          setOnlyDirectoryId('')
+          setPullPreview(preview)
+          setConflictChoices({})
+          const initUnpinned = {}
+          for (const u of preview.unpinnedPlugins || []) initUnpinned[u.name] = 'skip'
+          setUnpinnedChoices(initUnpinned)
           const initMap = {}
           for (const m of preview.customMappings || []) {
             if (m.enabledByDefault && m.suggestedPath) initMap[m.id] = m.suggestedPath
           }
           setCustomPathMap(initMap)
         } catch (e) { setNotice(`切换历史存档失败：${e.message}`) } finally { setBusy(false) }
+      }
+
+      const handleRollbackLastRestore = async backupId => {
+        setBusy(true); setNotice('')
+        try {
+          const r = await apiCall('POST', '/snapshot/rollback-last', { backupId })
+          await refreshState()
+          setNotice(`已撤销上次恢复（备份 ${r.backupId}，还原 ${r.restoredCount} 项文件），请点击「立即重启生效」。`)
+        } catch (e) { setNotice(`撤销恢复失败：${e.message}`) } finally { setBusy(false) }
       }
 
       const handleSaveSnapConfig = async nextCfg => {
@@ -1122,6 +1143,7 @@ window.__ModuleLoader__.load({
           name: newRuleName.trim() || newRulePath.trim().split(/[\\/]/).filter(Boolean).pop() || '自定义目录',
           rootPath: newRulePath.trim(),
           mode: newRuleMode,
+          optionalOnNewMachine: Boolean(newRuleOptional),
           includeExts: newRuleMode === 'custom' ? newRuleInclude.split(/[,，\s]+/).filter(Boolean) : [],
           excludeNames: newRuleMode === 'custom' ? newRuleExclude.split(/[,，\s]+/).filter(Boolean) : [],
         }
@@ -1129,9 +1151,23 @@ window.__ModuleLoader__.load({
           ...snapCfg,
           extraPaths: [...(snapCfg.extraPaths || []), nextRule],
         }
+        setBusy(true); setNotice('')
+        try {
+          await apiCall('POST', '/snapshot/config', nextCfg)
+          await refreshState()
+          setNewRuleName(''); setNewRulePath(''); setNewRuleOptional(false); setDirPreview(null); setShowAddRule(false)
+          setNotice(`已添加自定义目录「${nextRule.name}」，推送时会自动纳入快照。`)
+        } catch (e) {
+          setNotice(`保存目录失败：${e.message}`)
+        } finally { setBusy(false) }
+      }
+
+      const handleToggleRuleOptional = async (id, optionalOnNewMachine) => {
+        const nextCfg = {
+          ...snapCfg,
+          extraPaths: (snapCfg.extraPaths || []).map(r => (r.id === id ? { ...r, optionalOnNewMachine } : r)),
+        }
         await handleSaveSnapConfig(nextCfg)
-        setNewRuleName(''); setNewRulePath(''); setDirPreview(null); setShowAddRule(false)
-        setNotice(`已添加自定义目录「${nextRule.name}」，推送时会自动纳入快照。`)
       }
 
       const handleRemoveCustomRule = async id => {
@@ -1146,28 +1182,36 @@ window.__ModuleLoader__.load({
       const handleSnapshotPush = async () => {
         setBusy(true); setNotice('')
         try {
-          const r = await apiCall('POST', '/snapshot/push', { message: pushNote, stamp:pushPreview?.stamp })
+          const deletes = Object.entries(confirmDeletes).filter(([, v]) => v).map(([k]) => k)
+          const r = await apiCall('POST', '/snapshot/push', { message: pushNote, stamp: pushPreview?.stamp, confirmDeletes: deletes })
           setPushNote('')
           setPushPreview(null)
+          setConfirmDeletes({})
           setSnapDrawer(null)
           await refreshState()
-          setNotice(`推送成功！已生成单个原子存档 #${r.shortSha}（上传 ${r.uploadedCount} 个变化文件，复用 ${r.reusedCount} 个，已同步更新 plugins.md）。`)
+          setNotice(`推送成功！已生成单个原子存档 #${r.shortSha}（上传 ${r.uploadedCount} 个变化文件，复用 ${r.reusedCount} 个${r.deletedCount ? `，云端删除 ${r.deletedCount} 个` : ''}，已同步更新 plugins.md）。`)
         } catch (e) { setNotice(`推送失败：${e.message}`) } finally { setBusy(false) }
       }
 
       const handleSnapshotRestore = async () => {
         setBusy(true); setNotice('')
         try {
+          const explicitResolutions = {}
+          for (const [k, v] of Object.entries(conflictChoices)) {
+            if (v === 'remote' || v === 'local' || v === 'delete') explicitResolutions[k] = v
+          }
           const job = await apiCall('POST', '/snapshot/restore', {
             commitSha: selectedCommitSha || pullPreview?.commitSha || null,
-            stamp:pullPreview.stamp,modelsOnly,
-            conflictResolutions: Object.fromEntries([...pullPreview.patchConflicts,...pullPreview.fileChoices].map(c=>[c.key,conflictChoices[c.key]||'local'])),
+            stamp: pullPreview.stamp,
+            onlyDirectoryId: onlyDirectoryId || null,
+            conflictResolutions: explicitResolutions,
+            unpinnedChoices,
             customPathMap,
             installMissing: true,
             includePluginData: true,
           })
           setSnapRestoreJob(job)
-          setNotice('已开始 4 步恢复流程（写前已自动本机留底备份）…')
+          setNotice('已开始 4 步事务化恢复（演练校验 + 失败自动回滚）…')
         } catch (e) { setNotice(`启动恢复失败：${e.message}`) } finally { setBusy(false) }
       }
 
@@ -1200,7 +1244,7 @@ window.__ModuleLoader__.load({
                   scOk
                     ? ((state.appliedThisRun === false && (state.pendingFixes || 0) > 0)
                       ? `发现 ${state.pendingFixes} 项待应用修复，尚未改写配置（点击右侧「应用修复」生效）`
-                      : `当前为${state.settings?.autoFix === true ? '自动应用修复' : '只读体检'}（改配置前自动留底备份） · 预设异常 ${(state.presets || []).length} 个`)
+                      : `共 ${counts.all} 个插件：启用 ${counts.active} · 主动停用 ${counts.disabled} · 隔离暂停 ${counts.quarantined} · 异常 ${counts.broken} · ${state.settings?.autoFix === true ? '自动应用修复' : '只读体检'}`)
                     : (state.selfCheck?.failed || []).map(f => f.message).join('；')
                 )
               )
@@ -1233,6 +1277,25 @@ window.__ModuleLoader__.load({
             )
           )
         ),
+
+        // 1b. 恢复后重启自检告警：检测到插件加载异常时提供一键撤销
+        state.pendingRestoreVerification?.failedPlugins?.length > 0 ? h('div', { className: 'dpg-strip red-accent' },
+          h('div', { className: 'dpg-strip-head' },
+            h('div', { style: { minWidth: 0, flex: 1 } },
+              h('div', { className: 'dpg-strip-title' }, '上次恢复后有插件无法加载'),
+              h('div', { className: 'dpg-strip-sub' },
+                `异常插件：${state.pendingRestoreVerification.failedPlugins.map(f => f.id).join('、')} · 可立即一键退回恢复前状态`
+              )
+            ),
+            h('div', { className: 'dpg-actions' },
+              h('button', {
+                className: 'dpg-btn danger sm',
+                disabled: busy,
+                onClick: () => handleRollbackLastRestore(state.pendingRestoreVerification.backupId),
+              }, '↩ 一键撤销上次恢复')
+            )
+          )
+        ) : null,
 
         // 2. 极简 GitHub 环境快照（平时两行，点按钮才展开抽屉）
         h('div', { className: 'dpg-strip blue-accent' },
@@ -1339,7 +1402,21 @@ window.__ModuleLoader__.load({
                             meta.exists ? `${meta.fileCount} 个文件 (${fmtKB(meta.totalBytes)})` : '⚠ 路径不存在'
                           ) : null
                         ),
-                        h('div', { style: { fontSize: '11.5px', opacity: 0.7, fontFamily: 'ui-monospace,Consolas,monospace', wordBreak: 'break-all' } }, rule.rootPath)
+                        h('div', { style: { fontSize: '11.5px', opacity: 0.7, fontFamily: 'ui-monospace,Consolas,monospace', wordBreak: 'break-all' } }, rule.rootPath),
+                        h('div', { style: { display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center', marginTop: '4px', fontSize: '11.5px' } },
+                          h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '5px', cursor: 'pointer', opacity: 0.85 } },
+                            h('input', {
+                              type: 'checkbox',
+                              checked: Boolean(rule.optionalOnNewMachine),
+                              disabled: busy,
+                              onChange: e => handleToggleRuleOptional(rule.id, e.target.checked),
+                            }),
+                            '新电脑上可能没有此目录（换机默认暂缓）'
+                          ),
+                          (meta?.linkedBlocks || rule.linkedBlocks || []).length > 0
+                            ? h('span', { style: { opacity: 0.75 } }, `关联设置：${(meta?.linkedBlocks || rule.linkedBlocks).map(k => k.replace(/^(?:id:|insert:|provider:llm-pi-ai\/)/, '')).join('、')}`)
+                            : null
+                        )
                       ),
                       h('button', { className: 'dpg-btn danger sm', disabled: busy, onClick: () => handleRemoveCustomRule(rule.id) }, '移除')
                     )
@@ -1402,6 +1479,10 @@ window.__ModuleLoader__.load({
                     (dirPreview.sampleFiles?.length ? ` 示例：${dirPreview.sampleFiles.slice(0, 4).map(f => f.rel).join('、')}` : '')
                   : `⚠ ${dirPreview.error}`
               ) : null,
+              h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12px', cursor: 'pointer' } },
+                h('input', { type: 'checkbox', checked: newRuleOptional, onChange: e => setNewRuleOptional(e.target.checked) }),
+                '新电脑上可能没有此目录（换机时默认暂缓，以后可按目录单独补回）'
+              ),
               h('div', { className: 'dpg-row' },
                 h('button', { className: 'dpg-btn sm', disabled: busy || !newRulePath.trim(), onClick: () => handlePreviewNewDir() }, '预览扫描结果'),
                 h('div', { className: 'dpg-actions' },
@@ -1452,6 +1533,22 @@ window.__ModuleLoader__.load({
                       )
                     )
                   ),
+                  (pushPreview.deletedFiles || []).length > 0
+                    ? h('div', { key: 'del-box', className: 'dpg-card amber', style: { marginBottom: 0, display: 'flex', flexDirection: 'column', gap: '6px' } },
+                        h('strong', { style: { fontSize: '12px' } }, `本机已删除 ${pushPreview.deletedFiles.length} 个文件（默认不从云端删除；勾选后才从云端最新备份移除）：`),
+                        ...pushPreview.deletedFiles.map(df =>
+                          h('label', { key: df.path, style: { display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px', cursor: 'pointer' } },
+                            h('input', {
+                              type: 'checkbox',
+                              checked: Boolean(confirmDeletes[df.path]),
+                              onChange: e => setConfirmDeletes(prev => ({ ...prev, [df.path]: e.target.checked })),
+                            }),
+                            h('span', { className: 'dpg-badge red' }, '删除'),
+                            h('span', { style: { fontFamily: 'ui-monospace,Consolas,monospace', wordBreak: 'break-all' } }, df.path)
+                          )
+                        )
+                      )
+                    : null,
                   h('div', { key: 'push-go', style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } },
                     h('input', {
                       className: 'dpg-input',
@@ -1510,35 +1607,79 @@ window.__ModuleLoader__.load({
                   h('div',{className:'dpg-card amber',key:'tun-info'},pullPreview.machineNotice),
 pullPreview.deferredPatchBlocks?.length?h('div',{className:'dpg-card amber',key:'deferred-rows'},'以下设置依赖本机尚未选择的目录，本次不会恢复（云端备份保留，以后可单独补回）：'+pullPreview.deferredPatchBlocks.join('、')):null,
                   pullPreview.oldGuard?h('div',{className:'dpg-card amber'},'存档中仍是旧命令规则，建议保留本机并核对 ops_bash。'):null,
-                  pullPreview.hasDeferredModels?h('label',{key:'only-models'},
-                    h('input',{type:'checkbox',checked:modelsOnly,onChange:e=>setModelsOnly(e.target.checked)}),
-                    '仅补回本地模型：只处理当前方案的模型接口、开关与所选模型目录文件；不安装运行程序和模型本体。'):null,
-                  h('div',{key:'sync-tip'},'保留本机＝本次不改本机此项；明确选「保留本机」后，下次推送以本机为准，未选择的项目下次推送前需要重新核对。使用云端＝先留底再采用备份。自定义目录须另选目标；以后再装本地模型可先不选模型目录，之后重新预览同一存档，选目录并勾选所需文件的「采用云端存档」。'),
+                  (pullPreview.optionalDirectories || []).length > 0 ? h('div', { key: 'only-dir', style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', fontSize: '12px' } },
+                    h('strong', null, '恢复范围：'),
+                    h('select', {
+                      className: 'dpg-input',
+                      style: { width: 'auto', padding: '4px 8px', fontSize: '12px' },
+                      value: onlyDirectoryId,
+                      onChange: e => setOnlyDirectoryId(e.target.value),
+                    },
+                      h('option', { value: '' }, '完整恢复（全部已选模块）'),
+                      ...(pullPreview.optionalDirectories || []).map(d =>
+                        h('option', { key: d.id, value: d.id }, `仅按目录补回：${d.name}（只恢复该目录及关联设置）`)
+                      )
+                    )
+                  ) : null,
+                  (pullPreview.unpinnedPlugins || []).length > 0 ? h('div', { key: 'unpinned-box', className: 'dpg-card amber', style: { marginBottom: 0, display: 'flex', flexDirection: 'column', gap: '6px' } },
+                    h('strong', { style: { fontSize: '12px' } }, `以下 ${pullPreview.unpinnedPlugins.length} 个链接插件在旧备份中未锁定精确版本（默认跳过）：`),
+                    ...pullPreview.unpinnedPlugins.map(u =>
+                      h('div', { key: u.name, style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap', fontSize: '12px' } },
+                        h('span', { style: { fontWeight: 600 } }, `${u.name} (${u.declaredVersion})`),
+                        h('div', { style: { display: 'flex', gap: '12px' } },
+                          h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '4px', cursor: 'pointer' } },
+                            h('input', { type: 'radio', name: `unpin-${u.name}`, checked: (unpinnedChoices[u.name] || 'skip') === 'skip', onChange: () => setUnpinnedChoices(prev => ({ ...prev, [u.name]: 'skip' })) }),
+                            '跳过此插件'
+                          ),
+                          h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '4px', cursor: 'pointer' } },
+                            h('input', { type: 'radio', name: `unpin-${u.name}`, checked: unpinnedChoices[u.name] === 'latest', onChange: () => setUnpinnedChoices(prev => ({ ...prev, [u.name]: 'latest' })) }),
+                            '安装最新版'
+                          )
+                        )
+                      )
+                    )
+                  ) : null,
+                  h('div',{key:'sync-tip'},'保留本机＝本次不改本机此项；明确选「保留本机」后，下次推送以本机为准，未选择的项目下次推送前需要重新核对。使用云端＝先留底再采用备份。自定义目录须另选目标；以后再补回某个目录时，可在上方「恢复范围」选「仅按目录补回」。'),
                   (pullPreview.patchConflicts.length + pullPreview.fileChoices.length) > 0
                     ? h('div', { key: 'p-cf', className: 'dpg-card amber', style: { marginBottom: 0, display: 'flex', flexDirection: 'column', gap: '8px' } },
-                        h('strong', { style: { fontSize: '12px' } }, '请确认冲突和可选文件（默认保留本机）：'),
-                        ...[...pullPreview.patchConflicts,...pullPreview.fileChoices].filter(c=>!modelsOnly||c.key.startsWith('snapshot/custom/uncensored-models/')||['id:llm-pi-ai','insert:dsh-local-web-toggle'].includes(c.key)).map(cf =>
+                        h('strong', { style: { fontSize: '12px' } }, '请确认冲突、可选文件与云端删除项（默认保留本机）：'),
+                        ...[...pullPreview.patchConflicts,...pullPreview.fileChoices].filter(c => {
+                          if (!onlyDirectoryId) return true
+                          const dirRule = (pullPreview.customMappings || []).find(m => m.id === onlyDirectoryId)
+                          const linkedKeys = new Set((dirRule?.linkedBlocks || []).map(k => (k.startsWith('provider:llm-pi-ai/') ? 'id:llm-pi-ai' : k)))
+                          return c.key.startsWith(`snapshot/custom/${onlyDirectoryId}/`) || linkedKeys.has(c.key)
+                        }).map(cf =>
                           h('div', { key: cf.key, style: { fontSize: '12px', paddingTop: '6px', borderTop: '1px dashed rgba(180,83,9,.28)' } },
-                            h('div', { style: { fontWeight: 600, marginBottom: '4px' } }, `项目：${cf.label}`),
+                            h('div', { style: { fontWeight: 600, marginBottom: '4px' } }, `项目：${cf.label}${cf.kind === 'remote-deleted' ? '（云端已删除）' : ''}`),
                             h('div', { style: { display: 'flex', gap: '14px', flexWrap: 'wrap' } },
                               h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '5px', cursor: 'pointer' } },
                                 h('input', {
                                   type: 'radio',
                                   name: `cf-${cf.key}`,
-                                  checked: conflictChoices[cf.key] !== 'remote',
+                                  checked: conflictChoices[cf.key] !== 'remote' && conflictChoices[cf.key] !== 'delete',
                                   onChange: () => setConflictChoices(prev => ({ ...prev, [cf.key]: 'local' })),
                                 }),
-                                '保留本机配置'
+                                '保留本机'
                               ),
-                              h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '5px', cursor: 'pointer' } },
-                                h('input', {
-                                  type: 'radio',
-                                  name: `cf-${cf.key}`,
-                                  checked: conflictChoices[cf.key] === 'remote',
-                                  onChange: () => setConflictChoices(prev => ({ ...prev, [cf.key]: 'remote' })),
-                                }),
-                                '采用云端存档'
-                              )
+                              cf.kind === 'remote-deleted'
+                                ? h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '5px', cursor: 'pointer' } },
+                                    h('input', {
+                                      type: 'radio',
+                                      name: `cf-${cf.key}`,
+                                      checked: conflictChoices[cf.key] === 'delete',
+                                      onChange: () => setConflictChoices(prev => ({ ...prev, [cf.key]: 'delete' })),
+                                    }),
+                                    '同步删除（先留底再删）'
+                                  )
+                                : h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '5px', cursor: 'pointer' } },
+                                    h('input', {
+                                      type: 'radio',
+                                      name: `cf-${cf.key}`,
+                                      checked: conflictChoices[cf.key] === 'remote',
+                                      onChange: () => setConflictChoices(prev => ({ ...prev, [cf.key]: 'remote' })),
+                                    }),
+                                    '采用云端存档'
+                                  )
                             )
                           )
                         )
@@ -1546,7 +1687,7 @@ pullPreview.deferredPatchBlocks?.length?h('div',{className:'dpg-card amber',key:
                     : null,
                   (pullPreview.customMappings || []).length > 0
                     ? h('div', { key: 'p-map', className: 'dpg-list' },
-                        ...(pullPreview.customMappings || []).filter(m=>!modelsOnly||m.id==='uncensored-models').map(m =>
+                        ...(pullPreview.customMappings || []).filter(m => !onlyDirectoryId || m.id === onlyDirectoryId).map(m =>
                           h('div', { key: m.id, className: 'dpg-list-row' },
                             h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px', fontWeight: 600, fontSize: '12px' } },
                               h('input', {
@@ -1996,7 +2137,10 @@ pullPreview.deferredPatchBlocks?.length?h('div',{className:'dpg-card amber',key:
             h('div', { className: 'dpg-filter-group' },
               h('button', { className: `dpg-filter-btn ${filter === 'all' ? 'active' : ''}`, onClick: () => setFilter('all') }, `全部 ${counts.all}`),
               h('button', { className: `dpg-filter-btn ${filter === 'red' ? 'active' : ''}`, onClick: () => setFilter('red') },
-                h('span', { className: 'dpg-sdot red' }), `异常 / 已暂停 ${counts.red}`
+                h('span', { className: 'dpg-sdot red' }), `异常 / 隔离 ${counts.red}`
+              ),
+              h('button', { className: `dpg-filter-btn ${filter === 'disabled' ? 'active' : ''}`, onClick: () => setFilter('disabled') },
+                `主动停用 ${counts.disabled}`
               ),
               h('button', { className: `dpg-filter-btn ${filter === 'bridged' ? 'active' : ''}`, onClick: () => setFilter('bridged') },
                 h('span', { className: 'dpg-sdot amber' }), `跨版放行 ${counts.bridged}`
@@ -2044,9 +2188,11 @@ pullPreview.deferredPatchBlocks?.length?h('div',{className:'dpg-card amber',key:
                   h('tr', { key: p.id },
                     h('td', null,
                       p.status === 'paused'
-                        ? h('span', { className: 'dpg-badge red' }, h('span', { className: 'dpg-sdot red' }), '已暂停')
+                        ? h('span', { className: 'dpg-badge red' }, h('span', { className: 'dpg-sdot red' }), '隔离暂停')
                         : p.status === 'issue'
                         ? h('span', { className: 'dpg-badge red' }, h('span', { className: 'dpg-sdot red' }), p.issueKind === 'pending-deps' ? '等待依赖' : '启动异常')
+                        : p.status === 'disabled'
+                        ? h('span', { className: 'dpg-badge blue' }, '主动停用')
                         : p.status === 'bridged'
                         ? h('span', { className: 'dpg-badge amber' }, h('span', { className: 'dpg-sdot amber' }), '跨版放行')
                         : h('span', { className: 'dpg-badge green' }, h('span', { className: 'dpg-sdot green' }), '原生兼容')
@@ -2106,9 +2252,9 @@ pullPreview.deferredPatchBlocks?.length?h('div',{className:'dpg-card amber',key:
                                     }, '×')
                                   )
                                 : null,
-                              ...(p.status === 'paused'
+                              ...(p.status === 'paused' || p.status === 'disabled'
                                 ? [
-                                    h('button', { key: 'r', className: 'dpg-btn primary sm', disabled: busy, onClick: () => handleResume(p.id) }, '恢复'),
+                                    h('button', { key: 'r', className: 'dpg-btn primary sm', disabled: busy, onClick: () => handleResume(p.id) }, p.status === 'disabled' ? '启用' : '恢复'),
                                     h('button', { key: 'a', className: 'dpg-btn ghost sm', onClick: () => handleOpenBrief(p.id) }, '诊断'),
                                   ]
                                 : p.status === 'issue'

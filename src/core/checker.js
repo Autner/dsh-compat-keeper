@@ -775,8 +775,9 @@ export async function runFullAudit({
   // 仅在运行稳定后（例如启动 10 秒复检或手动重新体检）采集 Cordis 等待依赖/启动失败状态，避免启动瞬间误报
   const runtimeFiberIssues = inspectRuntimeFibers ? collectRuntimeFiberIssues(hostContext) : new Map()
 
-  // 要体检的目标：全部已启用第三方插件 + 隔离清单里仍在 dependencies 里的插件
+  // 要体检的目标：全部已安装的第三方及本地链接插件（含主动停用与隔离暂停），不再遗漏未启用的依赖
   const targetNames = [...new Set([
+    ...Object.keys(deps).filter(d => !d.startsWith('@deepseek-ai/') && !isSelfPkg(d)),
     ...[...enabledBundles].filter(b => !b.startsWith('@deepseek-ai/') && !isSelfPkg(b)),
     ...Object.keys(quarantine).filter(q => Object.hasOwn(deps, q)),
   ])].sort((a, b) => a.localeCompare(b))
@@ -820,24 +821,46 @@ const pluginResults = []
       : []
 
     let status = 'native'
+    let compatStatus = 'native'
     let pauseKind = null
     let issueKind = null
     let missingServices = []
     let renameHints = []
     let reason = `原生兼容当前 DSH ${runtimeVersion}，无需任何干预。`
     const fiberIssue = runtimeFiberIssues.get(name) || null
+    const isUserDisabled = !enabledBundles.has(name) && !activeQ
 
-    if (!manifest) {
+    if (isUserDisabled) {
+      // 用户主动停用的插件：照常做静态兼容性体检（重新启用前即可知道能否兼容），不自动启用、不改写配置
+      status = 'disabled'
+      if (!manifest) {
+        compatStatus = 'missing'
+        reason = `已主动停用 · 本地 node_modules 中未找到 ${name} 的安装目录。`
+      } else if (missingModules.length > 0) {
+        compatStatus = 'incompatible'
+        reason = `已主动停用 · 静态体检发现引用了当前 DSH ${runtimeVersion} 已移除的内置模块：${missingModules.join('、')}（重新启用前需更新）。`
+      } else if (versionMismatch) {
+        compatStatus = 'bridged'
+        const reqStr = Object.entries(unmet).map(([k, v]) => `${k} (${v})`).join(', ')
+        reason = `已主动停用 · 静态体检通过（仅版本声明过旧：${reqStr}，重新启用时可自动跨版放行）。`
+      } else {
+        compatStatus = 'native'
+        reason = `已主动停用 · 静态体检通过，原生兼容当前 DSH ${runtimeVersion}。`
+      }
+    } else if (!manifest) {
       status = 'paused'
+      compatStatus = 'missing'
       pauseKind = 'auto'
       reason = `本地 node_modules 中未找到 ${name} 的安装目录，已暂停。`
     } else if (activeQ && activeQ.kind === 'manual') {
       status = 'paused'
+      compatStatus = missingModules.length > 0 ? 'incompatible' : versionMismatch ? 'bridged' : 'native'
       pauseKind = 'manual'
       reason = activeQ.reason || '你手动标记为使用中存在小 bug，已暂时停用（保留配置，插件发新版时自动复查）。'
       if (compatKey) removeCompatKeys.push(compatKey)
     } else if (missingModules.length > 0) {
       status = 'paused'
+      compatStatus = 'incompatible'
       pauseKind = 'auto'
       reason = writeChanges
         ? `静态体检发现引用了当前 DSH ${runtimeVersion} 已移除的内置模块：${missingModules.join('、')}。已自动暂停保护软件稳定。`
@@ -861,6 +884,7 @@ const pluginResults = []
     } else if (fiberIssue && fiberIssue.phase === 'pending') {
       delete quarantine[name]
       status = 'issue'
+      compatStatus = 'incompatible'
       issueKind = 'pending-deps'
       missingServices = fiberIssue.missingServices || []
       renameHints = fiberIssue.renameHints || []
@@ -871,6 +895,7 @@ const pluginResults = []
     } else if (fiberIssue && fiberIssue.phase === 'failed') {
       delete quarantine[name]
       status = 'issue'
+      compatStatus = 'incompatible'
       issueKind = 'failed'
       reason = `启动加载失败（运行异常）：${fiberIssue.error}。可先暂停或复制诊断给 AI 修复。`
       if (versionMismatch && compatKey) desiredBridgedKeys.push(compatKey)
@@ -878,6 +903,7 @@ const pluginResults = []
       // 版本号过时，但静态与运行态体检均通过 → 跨版放行！
       delete quarantine[name]
       status = 'bridged'
+      compatStatus = 'bridged'
       const reqStr = Object.entries(unmet).map(([k, v]) => `${k} (${v})`).join(', ')
       reason = writeChanges
         ? `仅版本号声明过旧（要求 ${reqStr}），静态体检通过，已自动签发 ${runtimeVersion} 通行证放行。`
@@ -894,6 +920,7 @@ const pluginResults = []
     } else {
       delete quarantine[name]
       status = 'native'
+      compatStatus = 'native'
       if (compatKey) removeCompatKeys.push(compatKey)
     }
 
@@ -911,7 +938,9 @@ const pluginResults = []
       displayNames: manifest ? extractDisplayNames(pkgDir, manifest) : [],
       declared,
       source: deps[name] || 'npm',
-      status, // native | bridged | issue | paused
+      enabled: enabledBundles.has(name),
+      status, // native | bridged | disabled | paused | issue
+      compatStatus, // native | bridged | incompatible | missing
       pauseKind,
       issueKind,
       reason,
@@ -943,13 +972,51 @@ const pluginResults = []
   const pluginsMd = generatePluginsMarkdown(latestPkg, quarantine)
   writeFileAtomic(path.join(guardDir, 'plugins.md'), pluginsMd)
 
+  // 统一四态计数：启用 + 主动停用 + 隔离暂停 + 异常 = 全部已安装插件总数
+  const summary = {
+    total: pluginResults.length,
+    active: pluginResults.filter(p => p.status === 'native' || p.status === 'bridged').length,
+    disabled: pluginResults.filter(p => p.status === 'disabled').length,
+    quarantined: pluginResults.filter(p => p.status === 'paused').length,
+    broken: pluginResults.filter(p => p.status === 'issue').length,
+    native: pluginResults.filter(p => p.status === 'native').length,
+    bridged: pluginResults.filter(p => p.status === 'bridged').length,
+  }
+
+  // 阶段 4 恢复后重启自检：若上次恢复后刚刚重启，检查恢复的插件是否全部健康加载
+  let pendingRestoreVerification = prevState.pendingRestoreVerification || null
+  if (pendingRestoreVerification && !sameHostProcess) {
+    const failedAfterRestore = pluginResults
+      .filter(p => p.status === 'issue' || (p.status === 'paused' && p.pauseKind === 'auto'))
+      .map(p => ({ id: p.id, reason: p.reason }))
+    if (failedAfterRestore.length === 0) {
+      // 全部健康：给对应的离线留底备份打上 verified 标记（清理策略会保留最近一份已验证备份）
+      try {
+        const metaPath = path.join(guardDir, 'backup', pendingRestoreVerification.backupId, 'backup-meta.json')
+        const meta = readJsonSafe(metaPath, null)
+        if (meta && meta.owner === 'keeper-v2') {
+          meta.verified = true
+          meta.verifiedAt = new Date().toISOString()
+          writeJsonAtomic(metaPath, meta)
+        }
+      } catch { /* ignore */ }
+      pendingRestoreVerification = null
+    } else {
+      pendingRestoreVerification = {
+        ...pendingRestoreVerification,
+        checkedAfterRestart: true,
+        failedPlugins: failedAfterRestore,
+      }
+    }
+  }
+
   // 生成可读体检报告 report.md（兜底：哪怕界面看不到，直接读文件一目了然）
   const reportLines = [
     `# DSH 插件守护体检报告 (${runtimeVersion})`,
-    `> 体检时间：${new Date().toISOString()}`,
+    `> 体检时间：${new Date().toISOString()} · 共 ${summary.total} 个插件（启用 ${summary.active} · 主动停用 ${summary.disabled} · 隔离暂停 ${summary.quarantined} · 异常 ${summary.broken}）`,
     '',
     ...pluginResults.map(p => {
-      const icon = (p.status === 'paused' || p.status === 'issue') ? '🔴' : p.status === 'bridged' ? '🟡' : '🟢'
+      const icon = (p.status === 'paused' || p.status === 'issue') ? '🔴' : p.status === 'disabled' ? '⚪' : p.status === 'bridged' ? '🟡' : '🟢'
       return `- ${icon} **${p.id}@${p.version}**：${p.reason}`
     }),
     '',
@@ -972,6 +1039,8 @@ const pluginResults = []
     pendingRestartCount: newlyGranted || prevState.pendingRestartCount || 0,
     appliedThisRun: writeChanges,
     pendingFixes,
+    summary,
+    pendingRestoreVerification,
     settings: loadGuardSettings(guardDir),
     quarantine,
     runtimeErrors,
