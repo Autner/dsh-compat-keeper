@@ -590,6 +590,7 @@ window.__ModuleLoader__.load({
       const [selectedCommitSha, setSelectedCommitSha] = useState('')
       const [pullPreview, setPullPreview] = useState(null)
       const [conflictChoices, setConflictChoices] = useState({})
+      const [modelsOnly,setModelsOnly]=useState(false)
       const [customPathMap, setCustomPathMap] = useState({})
       const [snapRestoreJob, setSnapRestoreJob] = useState(null)
       const [showAddRule, setShowAddRule] = useState(false)
@@ -1016,9 +1017,9 @@ window.__ModuleLoader__.load({
               apiCall('POST', '/snapshot/pull-preview', { commitSha: selectedCommitSha || null }),
             ])
             setPullHistory(hist.commits || [])
-            setPullPreview(preview)
+            setModelsOnly(false);setPullPreview(preview)
             const initChoices = {}
-            for (const c of preview.patchConflicts || []) initChoices[c.key] = c.chosen || 'remote'
+            for (const c of preview.patchConflicts || []) initChoices[c.key] = c.chosen || 'local'
             setConflictChoices(initChoices)
             const initMap = {}
             for (const m of preview.customMappings || []) {
@@ -1037,9 +1038,9 @@ window.__ModuleLoader__.load({
         setBusy(true); setNotice('')
         try {
           const preview = await apiCall('POST', '/snapshot/pull-preview', { commitSha: sha || null })
-          setPullPreview(preview)
+          setModelsOnly(false);setPullPreview(preview)
           const initChoices = {}
-          for (const c of preview.patchConflicts || []) initChoices[c.key] = c.chosen || 'remote'
+          for (const c of preview.patchConflicts || []) initChoices[c.key] = c.chosen || 'local'
           setConflictChoices(initChoices)
           const initMap = {}
           for (const m of preview.customMappings || []) {
@@ -1145,7 +1146,7 @@ window.__ModuleLoader__.load({
       const handleSnapshotPush = async () => {
         setBusy(true); setNotice('')
         try {
-          const r = await apiCall('POST', '/snapshot/push', { message: pushNote })
+          const r = await apiCall('POST', '/snapshot/push', { message: pushNote, stamp:pushPreview?.stamp })
           setPushNote('')
           setPushPreview(null)
           setSnapDrawer(null)
@@ -1159,7 +1160,8 @@ window.__ModuleLoader__.load({
         try {
           const job = await apiCall('POST', '/snapshot/restore', {
             commitSha: selectedCommitSha || pullPreview?.commitSha || null,
-            conflictResolutions: conflictChoices,
+            stamp:pullPreview.stamp,modelsOnly,
+            conflictResolutions: Object.fromEntries([...pullPreview.patchConflicts,...pullPreview.fileChoices].map(c=>[c.key,conflictChoices[c.key]||'local'])),
             customPathMap,
             installMissing: true,
             includePluginData: true,
@@ -1251,7 +1253,7 @@ window.__ModuleLoader__.load({
                       h('code', { key: 'repo', className: 'dpg-code-tag' }, gh.repo),
                       ` · 含插件启停、设置、技能${snapSummary.customRuleCount > 0 ? `与 ${snapSummary.customRuleCount} 个自定义目录` : ''}（不传登录密钥）`,
                     ]
-                  : '将插件启停顺序、DSH 设置、技能与自定义目录同步到你自己的 GitHub 私有仓库（不上传登录密钥），方便换电脑复原。'
+                  : '将插件启停顺序、DSH 设置、技能与自定义目录同步到你自己的 GitHub 私有仓库（请核对内容，勿选择登录资料），方便换电脑复原。'
               )
             ),
             h('div', { className: 'dpg-actions' },
@@ -1293,7 +1295,7 @@ window.__ModuleLoader__.load({
                     style: { marginTop: '3px' },
                   }),
                   h('div', null,
-                    h('div', { style: { fontWeight: 600 } }, '插件与配置（核心必选）'),
+                    h('div', { style: { fontWeight: 600 } }, '插件与配置（含命令保护规则，不含本机 TUN 网段）'),
                     h('div', { style: { fontSize: '11.5px', opacity: 0.75 } }, `插件清单、${snapSummary.pausedCount || 0} 个停用状态与加载顺序、cordis.patch.yml、跨版放行与个人技能库 (~/.agents/skills)`)
                   )
                 ),
@@ -1309,7 +1311,7 @@ window.__ModuleLoader__.load({
                     style: { marginTop: '3px' },
                   }),
                   h('div', null,
-                    h('div', { style: { fontWeight: 600 } }, '插件记忆与工作区记录（可选）'),
+                    h('div', { style: { fontWeight: 600 } }, '插件记忆、USER.md 偏好与工作区记录（可选）'),
                     h('div', { style: { fontSize: '11.5px', opacity: 0.75 } }, '包含 Purge 调优参数、工作区列表（workspace.json）与 Mnemon 长期记忆文档')
                   )
                 ),
@@ -1420,8 +1422,9 @@ window.__ModuleLoader__.load({
               h('button', { className: 'dpg-btn sm', onClick: () => setSnapDrawer(null) }, '收起 ✕')
             ),
             !pushPreview
-              ? h('div', { style: { fontSize: '12px', opacity: 0.75 } }, '正在扫描待同步文件并执行零凭据安检…')
+              ? h('div', { style: { fontSize: '12px', opacity: 0.75 } }, '正在扫描待同步文件并执行常见凭据检查…')
               : [
+                  pushPreview.oldGuard?h('div',{className:'dpg-card amber'},'将备份当前旧命令规则，未覆盖 ops_bash。备份不会自动修复规则。'):null,
                   pushPreview.blockedBySecrets
                     ? h('div', { key: 'sec-bad', className: 'dpg-card red', style: { marginBottom: 0 } },
                         h('strong', null, `🚨 已拦截推送：检测到 ${pushPreview.secretFindings.length} 处疑似明文密钥`),
@@ -1432,7 +1435,7 @@ window.__ModuleLoader__.load({
                         )
                       )
                     : h('div', { key: 'sec-ok', className: 'dpg-card green', style: { marginBottom: 0, padding: '9px 12px', fontSize: '12px' } },
-                        `🛡 零凭据安检通过：已扫描 ${pushPreview.totalFiles} 个文件（共 ${fmtKB(pushPreview.totalBytes)}），未检出明文密钥，本机路径已转为跨机通用格式。`
+                        `🛡 已完成常见凭据检查：已扫描 ${pushPreview.totalFiles} 个文件（共 ${fmtKB(pushPreview.totalBytes)}），未检出明文密钥，本机路径已转为跨机通用格式。`
                       ),
                   h('div', { key: 'diff-box', className: 'dpg-list' },
                     h('div', { className: 'dpg-list-row', style: { fontWeight: 600, fontSize: '12px' } },
@@ -1471,7 +1474,7 @@ window.__ModuleLoader__.load({
             h('div', { className: 'dpg-row' },
               h('div', null,
                 h('strong', null, '从云端恢复工作台'),
-                h('div', { style: { fontSize: '11.5px', opacity: 0.75, marginTop: '2px' } }, '写前自动在本机留底备份；cordis.patch.yml 按插件块无损合并')
+                h('div', { style: { fontSize: '11.5px', opacity: 0.75, marginTop: '2px' } }, '写前自动在本机留底备份；cordis.patch.yml 按插件块合并，未选冲突保留本机')
               ),
               h('div', { className: 'dpg-actions' },
                 pullHistory.length > 0
@@ -1501,21 +1504,27 @@ window.__ModuleLoader__.load({
                     `存档 #${pullPreview.shortSha}（DSH ${pullPreview.remoteMeta?.dshVersion || '?'}）：` +
                     `待补装插件 ${pullPreview.missingPlugins?.length || 0} 个 · ` +
                     `停用插件 ${pullPreview.pausedPlugins?.length || 0} 个 · ` +
-                    `自动无损合并配置块 ${pullPreview.patchAutoMergedCount || 0} 处 · ` +
+                    `预计合并配置块 ${pullPreview.patchAutoMergedCount || 0} 处 · ` +
                     `待裁决冲突 ${pullPreview.patchConflicts?.length || 0} 处`
                   ),
-                  (pullPreview.patchConflicts || []).length > 0
+                  h('div',{className:'dpg-card amber',key:'tun-info'},pullPreview.machineNotice),
+                  pullPreview.oldGuard?h('div',{className:'dpg-card amber'},'存档中仍是旧命令规则，建议保留本机并核对 ops_bash。'):null,
+                  pullPreview.hasDeferredModels?h('label',{key:'only-models'},
+                    h('input',{type:'checkbox',checked:modelsOnly,onChange:e=>setModelsOnly(e.target.checked)}),
+                    '仅补回本地模型：只处理当前方案的模型接口、开关与所选模型目录文件；不安装运行程序和模型本体。'):null,
+                  h('div',{key:'sync-tip'},'保留本机＝不改此项，不上传。使用云端＝先留底再采用备份。自定义目录须另选目标；以后再装本地模型可先不选模型目录，之后重新预览同一存档，选目录并勾选所需文件的「采用云端存档」。'),
+                  (pullPreview.patchConflicts.length + pullPreview.fileChoices.length) > 0
                     ? h('div', { key: 'p-cf', className: 'dpg-card amber', style: { marginBottom: 0, display: 'flex', flexDirection: 'column', gap: '8px' } },
-                        h('strong', { style: { fontSize: '12px' } }, `⚡ 发现 ${pullPreview.patchConflicts.length} 处配置块冲突，请选留哪边：`),
-                        ...pullPreview.patchConflicts.map(cf =>
+                        h('strong', { style: { fontSize: '12px' } }, '请确认冲突和可选文件（默认保留本机）：'),
+                        ...[...pullPreview.patchConflicts,...pullPreview.fileChoices].filter(c=>!modelsOnly||c.key.startsWith('snapshot/custom/uncensored-models/')||['id:llm-pi-ai','insert:dsh-local-web-toggle'].includes(c.key)).map(cf =>
                           h('div', { key: cf.key, style: { fontSize: '12px', paddingTop: '6px', borderTop: '1px dashed rgba(180,83,9,.28)' } },
-                            h('div', { style: { fontWeight: 600, marginBottom: '4px' } }, `配置块：${cf.label}`),
+                            h('div', { style: { fontWeight: 600, marginBottom: '4px' } }, `项目：${cf.label}`),
                             h('div', { style: { display: 'flex', gap: '14px', flexWrap: 'wrap' } },
                               h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '5px', cursor: 'pointer' } },
                                 h('input', {
                                   type: 'radio',
                                   name: `cf-${cf.key}`,
-                                  checked: conflictChoices[cf.key] === 'local',
+                                  checked: conflictChoices[cf.key] !== 'remote',
                                   onChange: () => setConflictChoices(prev => ({ ...prev, [cf.key]: 'local' })),
                                 }),
                                 '保留本机配置'
@@ -1524,7 +1533,7 @@ window.__ModuleLoader__.load({
                                 h('input', {
                                   type: 'radio',
                                   name: `cf-${cf.key}`,
-                                  checked: conflictChoices[cf.key] !== 'local',
+                                  checked: conflictChoices[cf.key] === 'remote',
                                   onChange: () => setConflictChoices(prev => ({ ...prev, [cf.key]: 'remote' })),
                                 }),
                                 '采用云端存档'
@@ -1536,7 +1545,7 @@ window.__ModuleLoader__.load({
                     : null,
                   (pullPreview.customMappings || []).length > 0
                     ? h('div', { key: 'p-map', className: 'dpg-list' },
-                        ...pullPreview.customMappings.map(m =>
+                        ...(pullPreview.customMappings || []).filter(m=>!modelsOnly||m.id==='uncensored-models').map(m =>
                           h('div', { key: m.id, className: 'dpg-list-row' },
                             h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px', fontWeight: 600, fontSize: '12px' } },
                               h('input', {

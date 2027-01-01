@@ -82,7 +82,7 @@ const HIGH_SIGNAL_PATTERNS = [
 ]
 
 // 环境变量引用名（如 apiKeyEnv: LOCAL_UNCENSORED_KEY）、占位符与 URL 明确放行
-const SAFE_REFERENCE_RE = /^(?:[A-Z][A-Z0-9_]{2,}|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|<[^>]{1,40}>|your[_-].*|example[_-].*|placeholder.*|\/.*|~\/.*|https?:\/\/[^\s]*)$/i
+const SAFE_REFERENCE_RE = /^(?:\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|<[^>]{1,40}>|your[_-].*|example[_-].*|placeholder.*|\/.*|~\/.*|https?:\/\/[^\s]*)$/i
 
 // 检查显式写死的明文凭据键值（排除 apiKeyEnv / tokenEnv 等引用字段）
 const INLINE_SECRET_RE = /(?:^|[\s,{])(?:"|')?([A-Za-z0-9_]*(?:api[_-]?key|secret|token|password|passwd|credential)[A-Za-z0-9_]*)(?:"|')?\s*[:=]\s*(?:"([^"]{10,})"|'([^']{10,})'|([^\s,}#]{12,}))/i
@@ -150,7 +150,7 @@ export function scanTextForSecrets(fileLabel, content) {
   const lines = content.split(/\r?\n/)
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]
-    if (!line || line.length > 8000) continue
+    if (!line) continue
     let matchedHigh = false
     for (const p of HIGH_SIGNAL_PATTERNS) {
       const m = p.re.exec(line)
@@ -167,8 +167,7 @@ export function scanTextForSecrets(fileLabel, content) {
     }
     if (matchedHigh) continue
 
-    const inline = INLINE_SECRET_RE.exec(line)
-    if (inline) {
+    for (const inline of line.matchAll(new RegExp(INLINE_SECRET_RE.source,'gi'))) {
       const keyName = inline[1] || ''
       const val = inline[2] ?? inline[3] ?? inline[4] ?? ''
       if (

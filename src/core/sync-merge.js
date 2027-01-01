@@ -50,7 +50,7 @@ function own(obj, key) {
  */
 export function moduleOfSnapshotPath(relPath) {
   const p = String(relPath || '').replace(/\\/g, '/')
-  if (p.startsWith('snapshot/profile/') || p.startsWith('snapshot/skills/')) return 'core'
+  if (p === 'snapshot/safety/rule.json' || p.startsWith('snapshot/profile/') || p.startsWith('snapshot/skills/')) return 'core'
   if (p.startsWith('snapshot/plugin-data/')) return 'plugin-data'
   if (p.startsWith('snapshot/custom/')) {
     const rest = p.slice('snapshot/custom/'.length)
@@ -285,9 +285,9 @@ export function mergeCordisPatchYml(baseText, localText, remoteText, resolutions
           label,
           localText: l.text,
           remoteText: r.text,
-          chosen: pick || 'remote',
+          chosen: pick,
         })
-        mergedRows.push(pick === 'local' ? l : r)
+        mergedRows.push(pick === 'remote' ? r : l)
       }
       continue
     }

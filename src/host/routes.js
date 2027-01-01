@@ -1,6 +1,9 @@
 /**
  * 宿主 HTTP 路由注册（挂载在同源 /api/plugin-guard/* 下）
  */
+import {createHash} from 'node:crypto'
+import { finishBackup, modelSubset } from '../core/snapshot.js'
+const snapshotStamp=(snap,cfg)=>createHash('sha256').update(JSON.stringify([snap.digests,cfg,snap.manifest.installedVersions])).digest('hex')
 import fs from 'node:fs'
 import path from 'node:path'
 import {
@@ -922,6 +925,7 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
             }
           }
           return ok({
+            stamp:snapshotStamp(snap,cfg),
             blockedBySecrets: snap.secretFindings.length > 0,
             secretFindings: snap.secretFindings,
             overSizeLimit: snap.overSizeLimit,
@@ -929,6 +933,7 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
             totalBytes: snap.totalBytes,
             changedFiles,
             unchangedCount,
+            oldGuard:snap.files.some(f=>f.path==='snapshot/safety/rule.json'&&f.content.includes('"win_bash"')&&!f.content.includes('"ops_bash"')),
             pausedPlugins: snap.manifest.pausedPlugins,
             customRules: snap.manifest.customRules,
             skipped: snap.skipped.slice(0, 20),
@@ -968,7 +973,10 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
               throw new Error(`快照总大小 (${Math.round(snap.totalBytes / 1024)} KB) 超出 10 MB 上限，请精简自定义目录`)
             }
             const pluginsMd = readPluginsMdFile(guardDir)
+            const prior=loadSyncBaseline(guardDir)
+            if(body.stamp!==snapshotStamp(snap,cfg))throw Error('本机配置有变化，重新预览后再推送')
             const pushed = await pushSnapshotToGithub({
+              expectedHead:prior?.commitSha||null,baselineFiles:prior?.files||{},
               token: auth.token,
               owner: auth.login,
               repoName: auth.repoName || DEFAULT_PRIVATE_REPO,
@@ -985,7 +993,7 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
               version: 1,
               updatedAt: pushed.pushedAt,
               commitSha: pushed.commitSha,
-              files: snap.digests,
+              files: {...prior?.files,...snap.digests},
               cordisPatchBase: snap.files.find(f => f.path === 'snapshot/profile/cordis.patch.yml')?.content ?? null,
             })
             return pushed
@@ -1051,7 +1059,10 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
             remoteManifest: pulled.manifest,
             remoteFilesMap: pulled.filesMap,
           })
+          pulled.latest=!body.commitSha
+          pulled.stamp=snapshotStamp(collectLocalSnapshot({dshHome,profileDir,guardDir,snapshotConfig:cfg}),cfg)
           return ok({
+            stamp:pulled.stamp,
             repo: pulled.repo,
             commitSha: pulled.commitSha,
             shortSha: pulled.shortSha,
@@ -1104,15 +1115,18 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
         ;(async () => {
           try {
             await withOpLock(guardDir, 'snapshot-restore', async () => {
-              const pulled = (cachedPulledSnapshot && (!targetSha || cachedPulledSnapshot.commitSha === targetSha))
-                ? cachedPulledSnapshot
-                : await pullSnapshotFromGithub({
-                    token: auth.token,
-                    owner: auth.login,
-                    repoName: auth.repoName || DEFAULT_PRIVATE_REPO,
-                    commitSha: targetSha,
-                  })
-              cachedPulledSnapshot = pulled
+              const cached=cachedPulledSnapshot
+              if(!cached||cached.commitSha!==targetSha||cached.stamp!==body.stamp)throw Error('请重新预览备份')
+              const pulled=await pullSnapshotFromGithub({token:auth.token,owner:auth.login,repoName:auth.repoName||DEFAULT_PRIVATE_REPO,commitSha:cached.latest?null:targetSha})
+              const current=normalizeSnapshotConfig(loadSnapshotConfig(guardDir))
+              if(pulled.commitSha!==targetSha||pulled.repo!==cached.repo||snapshotStamp(collectLocalSnapshot({dshHome,profileDir,guardDir,snapshotConfig:current}),current)!==body.stamp)throw Error('云端或本机已变化，请重新预览')
+              const modelsOnly=body.modelsOnly===true
+              if(modelsOnly){
+                const partial=modelSubset(pulled,customPathMap)
+                if(!Object.keys(partial.filesMap).some(k=>k.startsWith('snapshot/custom/')&&conflictResolutions[k]==='remote'))throw Error('请先为需要补回的模型文件选择采用云端存档')
+                Object.assign(pulled,partial)
+              }
+              cachedPulledSnapshot=null
 
               // 步骤 1：恢复前自动本机留底 + 更新离线自救脚本
               const bak = createPreRestoreBackup({ profileDir, guardDir })
@@ -1132,18 +1146,26 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
                 remoteManifest: pulled.manifest,
                 remoteFilesMap: pulled.filesMap,
               })
-              if (installMissing && plan.missingPlugins.length > 0) {
+              const pkgAction=plan.diff.actions.find(a=>a.path==='snapshot/profile/package.json')?.action
+              const pkgAllowed=pkgAction==='import'||(pkgAction==='conflict' && conflictResolutions['snapshot/profile/package.json']==='remote')
+              if (pkgAllowed && installMissing && plan.missingPlugins.length > 0) {
+                for(const it of plan.missingPlugins){
+                  if(!/^(?:@[\w.-]+\/)?[a-z0-9][\w.-]*$/i.test(it.name)||!it.spec?.startsWith(it.name+'@')||!/^\d+\.\d+\.\d+(-[\w.-]+)?$/.test(it.spec.slice(it.name.length+1)))throw Error('不能确定原版，已停止自动安装：'+it.name)
+                }
                 for (let idx = 0; idx < plan.missingPlugins.length; idx++) {
                   const item = plan.missingPlugins[idx]
                   snapshotRestoreJob.stepLabel = `步骤 2/4：正在安装缺失插件 (${idx + 1}/${plan.missingPlugins.length}) ${item.name}…`
                   try {
                     await installPluginSpecOnly({ profileDir, item })
+                    const installed=JSON.parse(fs.readFileSync(path.join(profileDir,'node_modules',item.name,'package.json'),'utf8'))
+                    if(item.name+'@'+installed.version!==item.spec)throw Error('版本不一致')
                     snapshotRestoreJob.installed.push(item.name)
                   } catch (err) {
                     snapshotRestoreJob.failed.push({
                       name: item.name,
                       error: err instanceof Error ? err.message : String(err),
                     })
+                    throw Error('补装失败，停止恢复：'+item.name)
                   }
                 }
               } else {
@@ -1153,6 +1175,7 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
               // 步骤 3：精确还原 bundles 顺序/停用状态 + 块级合并 cordis.patch.yml + 技能与自定义目录
               snapshotRestoreJob.step = 3
               snapshotRestoreJob.stepLabel = '步骤 3/4：正在还原启停状态、配置与自定义目录…'
+              for(const c of plan.fileChoices)if(conflictResolutions[c.key]!=='remote')conflictResolutions[c.key]='local'
               const res = writeRestoredSnapshotFiles({
                 dshHome,
                 profileDir,
@@ -1168,6 +1191,12 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
               snapshotRestoreJob.writtenCount = res.written.length
               snapshotRestoreJob.skippedUnsafe = res.skippedUnsafe
               saveSnapshotConfig(guardDir, res.updatedConfig)
+              if(modelsOnly){
+                snapshotRestoreJob.step=4
+                finishBackup(bak)
+                snapshotRestoreJob.summary='本地模型补回：写入 '+res.written.length+' 项；未安装模型文件或程序。请确认服务正常后重启。'
+                return
+              }
               saveSyncBaseline(guardDir, { ...res.nextBaseline, commitSha: pulled.commitSha })
 
               // 步骤 4：跑一次兼容性体检并标记待重启
@@ -1177,6 +1206,7 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
               auditState.pendingRestart = true
               saveGuardState(guardDir, auditState)
 
+              finishBackup(bak)
               snapshotRestoreJob.summary = `恢复完成：补装 ${snapshotRestoreJob.installed.length} 个插件` +
                 (snapshotRestoreJob.failed.length ? `（${snapshotRestoreJob.failed.length} 个失败）` : '') +
                 `，写入 ${res.written.length} 项配置/文件，已完成兼容性体检。请点击「⚡ 立即重启生效」。`

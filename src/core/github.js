@@ -5,6 +5,8 @@
  *   - 零外部依赖：网络经内置 proxyFetch 自动穿透 Windows 系统代理 / HTTPS_PROXY
  *   - 兼容原有单文件 plugins.md 推送/拉取，新增 Git Data API 单 Commit 原子环境快照同步与历史回滚
  */
+import { digestFileContent, moduleOfSnapshotPath } from './sync-merge.js'
+import { scanSnapshotFiles } from './secret-scanner.js'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { proxyFetch } from './proxy-fetch.js'
@@ -129,7 +131,7 @@ export async function verifyGithubToken(token, { fetchImpl = fetch } = {}) {
 /**
  * 检查或自动创建私有仓库 <owner>/dsh-plugin-config（强制 private: true）
  */
-export async function ensurePrivatePluginsRepo(token, owner, repoName = DEFAULT_PRIVATE_REPO, { fetchImpl = fetch } = {}) {
+export async function ensurePrivatePluginsRepo(token, owner, repoName = DEFAULT_PRIVATE_REPO, { fetchImpl = fetch, readOnly=false } = {}) {
   const check = await ghJson(`${GH_API}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}`, {
     headers: ghHeaders(token),
   }, { fetchImpl })
@@ -151,6 +153,7 @@ export async function ensurePrivatePluginsRepo(token, owner, repoName = DEFAULT_
     throw new Error(`查询仓库失败 (HTTP ${check.status}): ${check.data?.message || ''}`)
   }
 
+  if(readOnly)throw Error('没有找到私有备份仓库；预览不会创建仓库')
   const created = await ghJson(`${GH_API}/user/repos`, {
     method: 'POST',
     headers: ghHeaders(token),
@@ -244,6 +247,7 @@ export async function pushSnapshotToGithub({
   manifest,
   files = [],
   message = '',
+  expectedHead, baselineFiles,
   fetchImpl = fetch,
 }) {
   const repo = await ensurePrivatePluginsRepo(token, owner, repoName, { fetchImpl })
@@ -271,6 +275,7 @@ export async function pushSnapshotToGithub({
   const baseTreeSha = commitRes.data.tree.sha
 
   const treeRes = await ghJson(`${baseUrl}/git/trees/${baseTreeSha}?recursive=1`, { headers }, { fetchImpl })
+  if(!treeRes.ok||treeRes.data?.truncated||!Array.isArray(treeRes.data?.tree))throw Error('读取云端目录失败或内容不完整，未推送')
   const existingBlobs = new Map()
   const preservedNonSnapshot = []
   if (treeRes.ok && Array.isArray(treeRes.data?.tree)) {
@@ -289,14 +294,42 @@ export async function pushSnapshotToGithub({
   }
 
   // 2. 准备本次要写入的所有文件（plugins.md + snapshot/manifest.json + snapshot/**）
+  const previous=existingBlobs.get('snapshot/manifest.json')
+  if(!previous && expectedHead)throw Error('原有备份清单已经消失，请先核对')
+  if(previous){
+    if(expectedHead!==undefined && expectedHead!==headCommitSha)throw Error('另一台电脑已更新或本机未同步，请重新拉取预览')
+    const res=await ghJson(`${baseUrl}/git/blobs/${previous}`,{headers},{fetchImpl})
+    if(!res.ok||typeof res.data?.content!=='string')throw Error('无法读取旧清单，未推送')
+    const old=JSON.parse(Buffer.from(res.data.content,'base64').toString('utf8'))
+    if(!Array.isArray(old.files)||!Array.isArray(old.includedModules)||old.files.some(f=>!existingBlobs.has(f.path)))throw Error('旧清单不完整')
+    const index=new Map(old.files.map(f=>[f.path,f]))
+    if([...existingBlobs.keys()].some(k=>k!=='snapshot/manifest.json'&&k.startsWith('snapshot/')&&moduleOfSnapshotPath(k)!=='other'&&!index.has(k)))throw Error('备份有未登记文件，先核对旧清单')
+    for(const f of files){
+      const prev=index.get(f.path)
+      const sha256=digestFileContent(f.path,f.content)
+      if(prev&&prev.sha256!==sha256&&baselineFiles!==undefined&&baselineFiles?.[f.path]!==prev.sha256)throw Error('同一文件有未解决差异，请先核对：'+f.path)
+      index.set(f.path,{path:f.path,size:Buffer.byteLength(f.content),sha256})
+    }
+    const core=manifest.includedModules.includes('core')
+    const rules=new Map((old.customRules||[]).map(r=>[r.id,{...r,sourcePathHint:'',error:null}]))
+    for(const r of manifest.customRules||[])if(manifest.includedModules.includes('custom:'+r.id))rules.set(r.id,r)
+    manifest={...manifest,files:[...index.values()],totalFiles:index.size,
+      totalBytes:[...index.values()].reduce((n,f)=>n+Number(f.size||0),0),
+      includedModules:[...new Set([...old.includedModules,...manifest.includedModules])],
+      customRules:[...rules.values()]}
+    if(!core)for(const key of ['bundleOrder','pausedPlugins','installedVersions'])manifest[key]=old[key]
+    if(!core)pluginsMd=null
+  }
   const manifestJson = `${JSON.stringify(manifest, null, 2)}\n`
   const desired = [
-    { path: TARGET_FILE_PATH, content: String(pluginsMd || '') },
+    ...(pluginsMd===null?[]:[{ path: TARGET_FILE_PATH, content: String(pluginsMd || '') }]),
     { path: 'snapshot/manifest.json', content: manifestJson },
     ...files.map(f => ({ path: f.path, content: String(f.content ?? '') })),
   ]
 
   // 3. 仅上传内容变化的 blob（并发上限 6）
+  if(scanSnapshotFiles(desired).length)throw Error('含疑似凭据，未上传')
+  if(files.some(f=>/cordis\.patch\.ya?ml$/i.test(f.path)&&/allowFakeIpCidrs/i.test(f.content)))throw Error('发现本机网段设置，未上传')
   const newTreeEntries = [...preservedNonSnapshot]
   let uploadedCount = 0
   let reusedCount = 0
@@ -327,11 +360,11 @@ export async function pushSnapshotToGithub({
   })
   await Promise.all(workers)
 
-  // 4. 创建新 Tree（不传 base_tree，确保已移除的旧 snapshot 文件被彻底清理，同时保留 preservedNonSnapshot）
+  // 4. 基于原目录增量更新，不删除未提交文件。
   const createTreeRes = await ghJson(`${baseUrl}/git/trees`, {
     method: 'POST',
     headers,
-    body: JSON.stringify({ tree: newTreeEntries }),
+    body: JSON.stringify({ base_tree:baseTreeSha,tree: newTreeEntries }),
   }, { fetchImpl })
   if (!createTreeRes.ok || !createTreeRes.data?.sha) {
     throw new Error(`创建远端文件树失败 (HTTP ${createTreeRes.status}): ${createTreeRes.data?.message || ''}`)
@@ -416,7 +449,7 @@ export async function pullSnapshotFromGithub({
   commitSha = null,
   fetchImpl = fetch,
 }) {
-  const repo = await ensurePrivatePluginsRepo(token, owner, repoName, { fetchImpl })
+  const repo = await ensurePrivatePluginsRepo(token, owner, repoName, { fetchImpl, readOnly:true })
   const branch = repo.defaultBranch || 'main'
   const baseUrl = `${GH_API}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}`
   const headers = ghHeaders(token)
@@ -438,7 +471,7 @@ export async function pullSnapshotFromGithub({
   }
 
   const treeRes = await ghJson(`${baseUrl}/git/trees/${commitRes.data.tree.sha}?recursive=1`, { headers }, { fetchImpl })
-  if (!treeRes.ok || !Array.isArray(treeRes.data?.tree)) {
+  if (!treeRes.ok || treeRes.data?.truncated || !Array.isArray(treeRes.data?.tree)) {
     throw new Error(`读取存档文件树失败 (HTTP ${treeRes.status}): ${treeRes.data?.message || ''}`)
   }
 
@@ -474,6 +507,14 @@ export async function pullSnapshotFromGithub({
     throw new Error('云端 snapshot/manifest.json 解析失败')
   }
 
+  if(!Array.isArray(manifest.includedModules))throw Error('无法识别存档范围')
+  if(Array.isArray(manifest.files)){
+    const known=new Set(manifest.files.map(f=>f.path))
+    if(Object.keys(filesMap).some(k=>k!=='snapshot/manifest.json'&&!known.has(k)&&moduleOfSnapshotPath(k)!=='other'))throw Error('存在清单外的备份文件，请核对')
+    for(const f of manifest.files){
+      if(typeof filesMap[f.path]!=='string'||digestFileContent(f.path,filesMap[f.path])!==f.sha256)throw Error('文件缺失或内容不符：'+f.path)
+    }
+  }
   return {
     repo: repo.fullName,
     branch,

@@ -9,6 +9,7 @@
  *   - 永久排除一切登录态、Token、API Key、SSH 私钥、.npmrc、大文件与聊天记录
  *   - 每次恢复前自动落盘 pre-restore 备份并更新独立零依赖离线救援脚本 ~/.dsh/plugin-guard/rescue.mjs
  */
+import { notice, separateTun, keepTun, skipUnmapped } from './machine.js'
 import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -18,7 +19,7 @@ import { ensureDir, readJsonSafe, writeFileAtomic, writeJsonAtomic } from './sto
 import {
   diffThreeWay,
   digestFileContent,
-  mergeCordisPatchYml,
+  mergeCordisPatchYml, parseCordisPatchBlocks,
   mergeProfilePackageJson,
   preserveUnresolvedDeletions,
 } from './sync-merge.js'
@@ -304,6 +305,7 @@ export function scanCustomPathRule(rule) {
     return { ok: true, exists: true, isSingleFile: true, rootPath, files, skipped, totalBytes }
   }
 
+  let truncated=false
   const walk = (dirAbs, relPrefix) => {
     let entries
     try {
@@ -313,7 +315,7 @@ export function scanCustomPathRule(rule) {
     }
     entries.sort((a, b) => a.name.localeCompare(b.name))
     for (const ent of entries) {
-      if (files.length >= MAX_CUSTOM_FILES_PER_RULE) break
+      if (files.length >= MAX_CUSTOM_FILES_PER_RULE) {truncated=true;break}
       const childAbs = path.join(dirAbs, ent.name)
       const relPosix = relPrefix ? `${relPrefix}/${ent.name}` : ent.name
       if (ent.isSymbolicLink()) {
@@ -358,7 +360,7 @@ export function scanCustomPathRule(rule) {
   }
 
   walk(rootPath, '')
-  return { ok: true, exists: true, isSingleFile: false, rootPath, files, skipped, totalBytes }
+  return { ok: !truncated, truncated, error:truncated?'目录超过 200 个文件，请缩小范围':null, exists: true, isSingleFile: false, rootPath, files, skipped, totalBytes }
 }
 
 /**
@@ -388,6 +390,7 @@ export function encodePortableText(text, replacements) {
   for (const { token, abs } of replacements || []) {
     const winForm = abs.replace(/\//g, '\\')
     const posixForm = abs.replace(/\\/g, '/')
+    if (winForm.includes('\\')) out=out.replace(new RegExp(escapeRegExp(winForm.replaceAll('\\','\\\\')),flags),token+'{{JSON_PATH}}')
     if (winForm) out = out.replace(new RegExp(escapeRegExp(winForm), flags), token)
     if (posixForm && posixForm !== winForm) out = out.replace(new RegExp(escapeRegExp(posixForm), flags), token)
   }
@@ -405,6 +408,7 @@ export function decodePortableText(text, { homeDir, dshHome, extraPathMap = {} }
   // link: 协议与 JSON 字段通常更适合正斜杠；普通 Windows 路径跟随当前平台
   const replaceToken = (token, targetAbs) => {
     if (!targetAbs) return
+    out=out.replaceAll(token+'{{JSON_PATH}}',()=>JSON.stringify(path.resolve(targetAbs)).slice(1,-1))
     const reLink = new RegExp(`(link:[^\\s"']*)${escapeRegExp(token)}`, 'g')
     out = out.replace(reLink, (_, pfx) => `${pfx}${resolveVal(token, targetAbs, true)}`)
     out = out.replace(new RegExp(escapeRegExp(token), 'g'), () => resolveVal(token, targetAbs, sep === '/'))
@@ -426,7 +430,7 @@ function collectTextTree(baseDir, snapPrefix, maxFiles = 150) {
     try { entries = fs.readdirSync(dir, { withFileTypes: true }) } catch { return }
     entries.sort((a, b) => a.name.localeCompare(b.name))
     for (const ent of entries) {
-      if (out.length >= maxFiles) break
+      if (out.length >= maxFiles) throw Error('文件过多，未完整读取：'+snapPrefix)
       if (ent.isSymbolicLink()) continue
       const abs = path.join(dir, ent.name)
       const relPosix = rel ? `${rel}/${ent.name}` : ent.name
@@ -487,7 +491,8 @@ export function collectLocalSnapshot({
     for (const fname of profileFiles) {
       const fp = path.join(profileDir, fname)
       if (!fs.existsSync(fp)) continue
-      const raw = fs.readFileSync(fp, 'utf8')
+      let raw = fs.readFileSync(fp, 'utf8')
+      if(fname==='cordis.patch.yml')raw=separateTun(raw).clean
       const portable = (fname === 'cordis.patch.yml' || fname === 'package.json')
         ? encodePortableText(raw, replacements)
         : raw
@@ -496,6 +501,12 @@ export function collectLocalSnapshot({
         content: portable,
         size: Buffer.byteLength(portable, 'utf8'),
       })
+    }
+
+    const guardFile=path.join(homeDir,'.cc-safety-net','rules','rule.json')
+    if(fs.existsSync(guardFile) && fs.lstatSync(guardFile).isFile() && !checkSafeWriteTarget(homeDir,guardFile)){
+      const content=fs.readFileSync(guardFile,'utf8')
+      files.push({path:'snapshot/safety/rule.json',content,size:Buffer.byteLength(content)})
     }
 
     // 个人技能库（双根：~/.agents/skills 与 ~/.dsh/skills）
@@ -519,6 +530,11 @@ export function collectLocalSnapshot({
       const raw = encodePortableText(fs.readFileSync(item.abs, 'utf8'), replacements)
       files.push({ path: item.snap, content: raw, size: Buffer.byteLength(raw, 'utf8') })
     }
+    const pref=path.join(homeDir,'.mnemon','runtime','USER.md')
+    if(fs.existsSync(pref) && fs.lstatSync(pref).isFile() && !checkSafeWriteTarget(homeDir,pref)){
+      const content=fs.readFileSync(pref,'utf8')
+      files.push({path:'snapshot/plugin-data/mnemon/runtime/USER.md',content,size:Buffer.byteLength(content)})
+    }
     const mnemonDocs = path.join(homeDir, '.mnemon', 'documents')
     files.push(...collectTextTree(mnemonDocs, 'snapshot/plugin-data/mnemon/documents'))
   }
@@ -530,20 +546,21 @@ export function collectLocalSnapshot({
       id: rule.id,
       name: rule.name,
       mode: rule.mode,
-      sourcePathHint: encodePortableText(rule.rootPath, [{ token: '{{USER_HOME}}', abs: path.resolve(homeDir) }]),
+      sourcePathHint: '', includeExts:rule.includeExts, excludeNames:rule.excludeNames,
       isSingleFile: Boolean(scan.isSingleFile),
       exists: scan.exists,
       fileCount: scan.files.length,
       totalBytes: scan.totalBytes,
       skippedCount: scan.skipped.length,
-      error: scan.error || null,
+      error: scan.error ? '未完成扫描' : null,
     })
+    if(scan.truncated)throw Error(scan.error+'：'+rule.name)
     if (!scan.ok) continue
     includedModules.push(`custom:${rule.id}`)
     for (const f of scan.files) {
       files.push({
         path: `snapshot/custom/${rule.id}/${f.rel}`,
-        content: f.content,
+        content: encodePortableText(f.content,replacements),
         size: f.size,
       })
     }
@@ -552,6 +569,10 @@ export function collectLocalSnapshot({
     }
   }
 
+  for(const item of files){
+    if(/(?:^|\/)cordis\.patch\.ya?ml$/i.test(item.path))item.content=separateTun(item.content).clean
+    item.size=Buffer.byteLength(item.content)
+  }
   // 体积总上限保护
   const totalBytes = files.reduce((sum, f) => sum + (f.size || 0), 0)
   const overSizeLimit = totalBytes > MAX_TOTAL_SNAPSHOT_BYTES
@@ -574,6 +595,7 @@ export function collectLocalSnapshot({
     dshVersion,
     platform: process.platform,
     includedModules,
+    installedVersions:Object.fromEntries(Object.keys(deps).filter(k=>/^(?:@[\w.-]+\/)?[\w-][\w.-]*$/.test(k)).map(k=>[k,readJsonSafe(path.join(profileDir,'node_modules',k,'package.json'),{})?.version]).filter(([,v])=>v)),
     bundleOrder: bundles,
     pausedPlugins,
     customRules: customRulesMeta,
@@ -597,87 +619,85 @@ export function collectLocalSnapshot({
  * 写入独立零依赖离线救援脚本 ~/.dsh/plugin-guard/rescue.mjs
  * 万一跨机恢复后 DSH 无法启动，终端运行一行 `node ~/.dsh/plugin-guard/rescue.mjs` 即可退回恢复前状态。
  */
-export function ensureRescueScript(guardDir, profileDir) {
-  ensureDir(guardDir)
-  const rescuePath = path.join(guardDir, 'rescue.mjs')
-  const script = `#!/usr/bin/env node
-// dsh-compat-keeper 离线应急自救脚本（零外部依赖）
-// 用法：node "${toPosix(rescuePath)}" [备份目录名]
-import fs from 'node:fs'
-import path from 'node:path'
-import { fileURLToPath } from 'node:url'
-
-const guardDir = path.dirname(fileURLToPath(import.meta.url))
-const backupsRoot = path.join(guardDir, 'restore-backups')
-const defaultProfileDir = ${JSON.stringify(profileDir)}
-
-if (!fs.existsSync(backupsRoot)) {
-  console.error('未找到恢复前备份目录：', backupsRoot)
-  process.exit(1)
-}
-const dirs = fs.readdirSync(backupsRoot).filter(d => fs.statSync(path.join(backupsRoot, d)).isDirectory()).sort().reverse()
-if (dirs.length === 0) {
-  console.error('没有可用的恢复前备份点。')
-  process.exit(1)
-}
-const targetName = process.argv[2] || dirs[0]
-const srcDir = path.join(backupsRoot, targetName)
-const metaPath = path.join(srcDir, 'backup-meta.json')
-const meta = fs.existsSync(metaPath) ? JSON.parse(fs.readFileSync(metaPath, 'utf8')) : {}
-const profileDir = meta.profileDir || defaultProfileDir
-
-const files = ['package.json', 'cordis.patch.yml', 'compatibility.json', 'pnpm-workspace.yaml']
-let restored = 0
-for (const f of files) {
-  const src = path.join(srcDir, f)
-  if (fs.existsSync(src)) {
-    fs.copyFileSync(src, path.join(profileDir, f))
-    console.log('✓ 已还原', f)
-    restored++
-  }
-}
-console.log(\`\\n应急回滚完成（备份点：\${targetName}，共还原 \${restored} 个文件）。请重新启动 DeepSeek Harness。\`)
-`
-  writeFileAtomic(rescuePath, script)
-  return rescuePath
-}
-
-/**
- * 恢复前自动将 profile 核心 4 文件原样留底到 ~/.dsh/plugin-guard/restore-backups/<timestamp>/
- */
-export function createPreRestoreBackup({ profileDir, guardDir }) {
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-')
-  const backupsRoot = path.join(guardDir, 'restore-backups')
-  const destDir = path.join(backupsRoot, stamp)
-  ensureDir(destDir)
-  const copied = []
-  for (const f of ['package.json', 'cordis.patch.yml', 'compatibility.json', 'pnpm-workspace.yaml']) {
-    const src = path.join(profileDir, f)
-    if (fs.existsSync(src)) {
-      fs.copyFileSync(src, path.join(destDir, f))
-      copied.push(f)
+const pending=new Map()
+function rescue(root,requested){
+  const names=fs.readdirSync(root).filter(k=>/^restore-[\dTZ-]+-[a-f0-9]{8}$/.test(k)).sort().reverse()
+  const id=requested||names[0]
+  if(!names.includes(id))throw Error('找不到本次备份')
+  const folder=path.join(root,id)
+  if(fs.lstatSync(folder).isSymbolicLink())throw Error('无效的备份目录')
+  const meta=JSON.parse(fs.readFileSync(path.join(folder,'backup-meta.json'),'utf8'))
+  if(meta.owner!=='keeper-v2'||meta.id!==id)throw Error('无效的备份')
+  const work=meta.entries.map(({dest,hash,mode},i)=>{
+    for(let p=dest;;p=path.dirname(p)){
+      if(fs.existsSync(p)&&fs.lstatSync(p).isSymbolicLink())throw Error('不能跨链接回退')
+      if(p===path.dirname(p))break
     }
-  }
-  writeJsonAtomic(path.join(destDir, 'backup-meta.json'), {
-    createdAt: new Date().toISOString(),
-    profileDir,
-    files: copied,
+    const data=hash?fs.readFileSync(path.join(folder,String(i))):null
+    if(data&&createHash('sha256').update(data).digest('hex')!==hash)throw Error('备份不完整')
+    return {dest,data,mode}
   })
-  // 只保留最近 10 份恢复前留底，防止磁盘膨胀
-  try {
-    const all = fs.readdirSync(backupsRoot).sort().reverse()
-    for (const old of all.slice(10)) {
-      fs.rmSync(path.join(backupsRoot, old), { recursive: true, force: true })
-    }
-  } catch { /* ignore */ }
-
-  const rescueScript = ensureRescueScript(guardDir, profileDir)
-  return { backupId: stamp, destDir, copied, rescueScript }
+  for(const {dest,data,mode} of work.reverse()){
+    if(data){
+      fs.mkdirSync(path.dirname(dest),{recursive:true})
+      fs.writeFileSync(dest,data,{mode})
+      if(!fs.readFileSync(dest).equals(data))throw Error('回读不一致')
+    }else if(fs.existsSync(dest))fs.unlinkSync(dest)
+  }
+  console.log('已还原',id,work.length)
+}
+export function ensureRescueScript(guardDir){
+  const target=path.join(guardDir,'rescue.mjs')
+  writeFileAtomic(target,`import fs from 'node:fs'
+import path from 'node:path'
+import {createHash} from 'node:crypto'
+import {fileURLToPath} from 'node:url'
+${rescue.toString()}
+rescue(path.join(path.dirname(fileURLToPath(import.meta.url)),'backup'),process.argv[2])
+`)
+  return target
+}
+function remember(bak,dest){
+  if(bak.meta.entries.some(e=>e.dest===dest))return
+  if(fs.existsSync(dest)&&!fs.lstatSync(dest).isFile())throw Error('不是普通文件：'+dest)
+  const data=fs.existsSync(dest)?fs.readFileSync(dest):null
+  if(data)fs.writeFileSync(path.join(bak.destDir,String(bak.meta.entries.length)),data,{mode:0o600,flag:'wx'})
+  const hash=data?createHash('sha256').update(data).digest('hex'):null
+  bak.meta.entries.push({dest,hash,mode:data?fs.statSync(dest).mode:undefined})
+  writeJsonAtomic(path.join(bak.destDir,'backup-meta.json'),bak.meta)
+}
+export function createPreRestoreBackup({profileDir,guardDir}){
+  const backupId='restore-'+new Date().toISOString().replace(/[:.]/g,'-')+'-'+randomUUID().slice(0,8)
+  const destDir=path.join(guardDir,'backup',backupId)
+  if(checkSafeWriteTarget(guardDir,destDir))throw Error('备份目录异常')
+  fs.mkdirSync(destDir,{recursive:true,mode:0o700})
+  const bak={backupId,destDir,meta:{id:backupId,owner:'keeper-v2',entries:[]}}
+  for(const n of ['package.json','cordis.patch.yml','compatibility.json','pnpm-workspace.yaml','pnpm-lock.yaml'])remember(bak,path.join(profileDir,n))
+  for(const n of ['snapshot-config.json','sync-baseline.json'])remember(bak,path.join(guardDir,n))
+  bak.rescueScript=ensureRescueScript(guardDir)
+  pending.set(guardDir,bak)
+  return bak
+}
+export function finishBackup(bak){
+  const root=path.dirname(bak.destDir)
+  for(const [i,item] of bak.meta.entries.entries()){
+    if(item.hash && createHash('sha256').update(fs.readFileSync(path.join(bak.destDir,String(i)))).digest('hex')!==item.hash)throw Error('留底不完整')
+  }
+  bak.meta.complete=true
+  writeJsonAtomic(path.join(bak.destDir,'backup-meta.json'),bak.meta)
+  const old=fs.readdirSync(root,{withFileTypes:true}).filter(d=>d.isDirectory()&&!d.isSymbolicLink()&&/^restore-[\dTZ-]+-[a-f0-9]{8}$/.test(d.name)).map(d=>d.name).sort().reverse()
+  let normal=0
+  for(const id of old){
+    const dir=path.join(root,id),m=readJsonSafe(path.join(dir,'backup-meta.json'),{})
+    if(m?.owner!=='keeper-v2'||m.id!==id||!m.complete||m.pinned||m.verified||fs.existsSync(path.join(dir,'KEEP')))continue
+    if(++normal<=10||dir===bak.destDir)continue
+    const children=fs.readdirSync(dir,{withFileTypes:true})
+    if(children.some(e=>!e.isFile()||!/^(\d+|backup-meta\.json)$/.test(e.name)))continue
+    for(const e of children)fs.unlinkSync(path.join(dir,e.name))
+    fs.rmdirSync(dir)
+  }
 }
 
-/**
- * 规划恢复方案（只读预览：三方对比 + cordis.patch.yml 按块冲突 + 缺失插件 + 自定义目录映射建议）
- */
 export function planSnapshotRestore({
   dshHome,
   profileDir,
@@ -724,9 +744,10 @@ export function planSnapshotRestore({
       if (specStr.startsWith('link:') || specStr.startsWith('file:')) {
         linkPlugins.push({ name, spec: specStr })
       } else {
+        const exact=remoteManifest?.installedVersions?.[name]||specStr
         const installSpec = (specStr.startsWith('github:') || specStr.startsWith('git+https://') || specStr.startsWith('https://'))
           ? specStr
-          : name
+          : /^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(exact)?name+'@'+exact:null
         missingPlugins.push({ name, spec: installSpec, declaredVersion: specStr })
       }
     }
@@ -736,11 +757,11 @@ export function planSnapshotRestore({
   const localPatchPath = path.join(profileDir, 'cordis.patch.yml')
   const localPatchRaw = fs.existsSync(localPatchPath) ? fs.readFileSync(localPatchPath, 'utf8') : ''
   const replacements = buildPathReplacements({ homeDir, dshHome, extraPaths: cfg.extraPaths })
-  const localPatchPortable = encodePortableText(localPatchRaw, replacements)
+  const localPatchPortable = encodePortableText(separateTun(localPatchRaw).clean, replacements)
   const remotePatchPortable = typeof remoteFilesMap['snapshot/profile/cordis.patch.yml'] === 'string'
-    ? remoteFilesMap['snapshot/profile/cordis.patch.yml']
+    ? separateTun(remoteFilesMap['snapshot/profile/cordis.patch.yml']).clean
     : null
-  const basePatchPortable = typeof baseline?.cordisPatchBase === 'string' ? baseline.cordisPatchBase : null
+  const basePatchPortable = typeof baseline?.cordisPatchBase === 'string' ? separateTun(baseline.cordisPatchBase).clean : null
 
   let patchMerge = { autoMerged: [], conflicts: [] }
   if (remotePatchPortable !== null) {
@@ -752,7 +773,7 @@ export function planSnapshotRestore({
   const customMappings = (remoteManifest?.customRules || []).map(rm => {
     const existing = localRuleById.get(rm.id)
     const suggested = existing?.rootPath
-      || decodePortableText(rm.sourcePathHint || '', { homeDir, dshHome })
+
       || ''
     return {
       id: rm.id,
@@ -761,7 +782,7 @@ export function planSnapshotRestore({
       fileCount: rm.fileCount || 0,
       isSingleFile: Boolean(rm.isSingleFile),
       suggestedPath: suggested,
-      enabledByDefault: Boolean(suggested),
+      enabledByDefault: rm.id!=='uncensored-models' && Boolean(suggested),
     }
   })
 
@@ -771,7 +792,11 @@ export function planSnapshotRestore({
     linkPlugins,
     pausedPlugins: Array.isArray(remoteManifest?.pausedPlugins) ? remoteManifest.pausedPlugins : [],
     patchAutoMergedCount: patchMerge.autoMerged.length,
-    patchConflicts: patchMerge.conflicts,
+    machineNotice:notice,
+    hasDeferredModels:customMappings.some(r=>r.id==='uncensored-models'),
+    oldGuard: /"win_bash"/.test(remoteFilesMap['snapshot/safety/rule.json']||'') && !/"ops_bash"/.test(remoteFilesMap['snapshot/safety/rule.json']||''),
+    fileChoices: diff.actions.filter(a=>a.path!=='snapshot/profile/cordis.patch.yml' && a.action!=='skip' && a.action!=='same' && (a.action==='conflict'||a.path==='snapshot/safety/rule.json'||a.path.startsWith('snapshot/custom/')||a.path.startsWith('snapshot/plugin-data/')) && a.action!=='keep' && Object.hasOwn(remoteFilesMap,a.path)).map(a=>({key:a.path,label:a.path,chosen:null})),
+    patchConflicts: patchMerge.conflicts.map(({localText,remoteText,...rest})=>rest),
     customMappings,
     remoteMeta: {
       capturedAt: remoteManifest?.capturedAt || null,
@@ -785,6 +810,24 @@ export function planSnapshotRestore({
 /**
  * 执行恢复写入（不包含 pnpm 插件安装，插件安装由上层 4 步任务编排器调用）
  */
+// Narrow recovery for this profile: do not replay the rest of the old desktop.
+export function modelSubset(pulled,customPathMap){
+  const id='uncensored-models', file='snapshot/profile/cordis.patch.yml'
+  if(!customPathMap?.[id]||!pulled.manifest.includedModules?.includes('custom:'+id))throw Error('请选择本地模型目录')
+  const rules=pulled.manifest.customRules.filter(r=>r.id===id)
+  if(rules.length!==1 ||rules[0].isSingleFile)throw Error('存档里没有可用的模型目录')
+  const filesMap=Object.fromEntries(Object.entries(pulled.filesMap).filter(([k])=>k.startsWith('snapshot/custom/'+id+'/')))
+  if(!Object.keys(filesMap).length)throw Error('存档没有本地模型脚本')
+  const rows=parseCordisPatchBlocks(pulled.filesMap[file]||'').rows.filter(r=>{
+    if(r.key==='insert:dsh-local-web-toggle'&&r.text.includes('{{EXTRA:'+id+'}}'))return true
+    if(r.key!=='id:llm-pi-ai'||!/^      local-uncensored:\s*$/m.test(r.text))return false
+    if(r.text.split('\n').some(l=>/^      [^ #]/.test(l)&&!/^      local-uncensored:/.test(l)))throw Error('同一设置还包含其他模型，请单独核对')
+    return true
+  })
+  if(!rows.some(r=>r.key==='id:llm-pi-ai'))throw Error('此存档没有当前方案的模型接口')
+  filesMap[file]=rows.map(r=>r.text).join('\n')+'\n'
+  return {filesMap,manifest:{includedModules:['core','custom:'+id],customRules:rules}}
+}
 export function writeRestoredSnapshotFiles({
   dshHome,
   profileDir,
@@ -799,20 +842,49 @@ export function writeRestoredSnapshotFiles({
   homeDir = os.homedir(),
 }) {
   const cfg = normalizeSnapshotConfig(snapshotConfig)
+  const plan=planSnapshotRestore({dshHome,profileDir,guardDir,snapshotConfig,baseline,remoteManifest,remoteFilesMap,homeDir})
+  const decisions=new Map(plan.diff.actions.map(a=>[a.path,a.action]))
+  const patchKey='snapshot/profile/cordis.patch.yml'
+  const requestedFiles=remoteFilesMap
+  remoteFilesMap=Object.fromEntries(Object.entries(remoteFilesMap).filter(([key])=>{
+    let action=decisions.get(key)
+    if(key.startsWith('snapshot/custom/') && action==='same'){
+      const id=key.split('/')[2],old=cfg.extraPaths.find(x=>x.id===id)?.rootPath
+      if(customPathMap[id]&&old&&path.resolve(old)!==path.resolve(customPathMap[id]))action='import'
+    }
+    if(key.startsWith('snapshot/custom/') && !customPathMap[key.split('/')[2]])return false
+    if(!action || action==='skip'||action==='keep'||action==='same'||conflictResolutions[key]==='local')return false
+    if(key==='snapshot/safety/rule.json' && conflictResolutions[key]!=='remote')return false
+    return action==='import'||key===patchKey||conflictResolutions[key]==='remote'
+  }))
+  const bak=pending.get(guardDir)||createPreRestoreBackup({profileDir,guardDir})
+  pending.delete(guardDir)
+  const queue=new Map()
+  const stage=(dest,data)=>{
+    const k=foldCase(path.resolve(dest))
+    if(queue.has(k))throw Error('重复的还原目标')
+    if(/\{\{EXTRA:[^}]+\}\}/.test(data))throw Error('存在未指定的路径')
+    remember(bak,dest)
+    queue.set(k,{dest,data})
+  }
   const written = []
   const skippedUnsafe = []
 
   // 先检查所有目标自定义路径的安全性（先规划后执行，拒绝 symlink/junction 逃逸）
-  const activeExtraMap = {}
+  const activeExtraMap = Object.create(null)
   for (const [ruleId, targetPath] of Object.entries(customPathMap || {})) {
     const cleaned = String(targetPath || '').trim()
     if (!cleaned) continue
+    if(!path.isAbsolute(cleaned)||cleaned===path.parse(cleaned).root)throw Error('请明确选择文件夹，不能指定磁盘根目录')
+    if(fs.existsSync(cleaned)&&fs.lstatSync(cleaned).isSymbolicLink())throw Error('目标不能是链接')
+    if(!remoteManifest?.customRules?.some(r=>r.id===ruleId)||!remoteManifest.includedModules?.includes('custom:'+ruleId))continue
     activeExtraMap[ruleId] = path.resolve(decodePortableText(cleaned, { homeDir, dshHome }))
+    if(!Object.keys(remoteFilesMap).some(p=>p.startsWith('snapshot/custom/'+ruleId+'/')) && Object.keys(requestedFiles).some(p=>p.startsWith('snapshot/custom/'+ruleId+'/')))delete activeExtraMap[ruleId]
   }
 
   // 1. 还原 package.json 的精确 bundles 顺序与停用状态（合并已有 dependencies）
   const remotePkgRaw = remoteFilesMap['snapshot/profile/package.json']
-  if (typeof remotePkgRaw === 'string') {
+  if (typeof remotePkgRaw === 'string' && !/\{\{EXTRA:/.test(decodePortableText(remotePkgRaw,{homeDir,dshHome,extraPathMap:activeExtraMap}))) {
     const decodedPkgRaw = decodePortableText(remotePkgRaw, { homeDir, dshHome, extraPathMap: activeExtraMap })
     const remotePkg = JSON.parse(decodedPkgRaw)
     const localPkgPath = path.join(profileDir, 'package.json')
@@ -821,7 +893,14 @@ export function writeRestoredSnapshotFiles({
       pausedPlugins: remoteManifest?.pausedPlugins || [],
       remoteBundleOrder: remoteManifest?.bundleOrder || remotePkg?.dsh?.profile?.bundles || [],
     })
-    writeJsonAtomic(localPkgPath, mergedPkg, { backup: true })
+    const provided=localPkg.dependencies||{}
+    for(const n of Object.keys(mergedPkg.dependencies||{})){
+      if(!Object.hasOwn(provided,n))delete mergedPkg.dependencies[n]
+      else mergedPkg.dependencies[n]=provided[n]
+    }
+    const active=localPkg.dsh?.profile?.bundles||[]
+    mergedPkg.dsh.profile.bundles=mergedPkg.dsh.profile.bundles.filter(n=>active.includes(n)||Object.hasOwn(provided,n))
+    stage(localPkgPath,JSON.stringify(mergedPkg,null,2)+'\n')
     written.push('profile/package.json')
   }
 
@@ -832,54 +911,66 @@ export function writeRestoredSnapshotFiles({
     const localPatchPath = path.join(profileDir, 'cordis.patch.yml')
     const localPatchRaw = fs.existsSync(localPatchPath) ? fs.readFileSync(localPatchPath, 'utf8') : ''
     const replacements = buildPathReplacements({ homeDir, dshHome, extraPaths: cfg.extraPaths })
-    const localPatchPortable = encodePortableText(localPatchRaw, replacements)
+    const localPatchPortable = encodePortableText(separateTun(localPatchRaw).clean, replacements)
     const merged = mergeCordisPatchYml(
-      baseline?.cordisPatchBase || null,
+      baseline?.cordisPatchBase ? separateTun(baseline.cordisPatchBase).clean : null,
       localPatchPortable,
-      remotePatchPortable,
+      skipUnmapped(separateTun(remotePatchPortable).clean,activeExtraMap),
       conflictResolutions
     )
     finalPatchPortableForBase = merged.content
-    const decodedPatch = decodePortableText(merged.content, { homeDir, dshHome, extraPathMap: activeExtraMap })
-    writeFileAtomic(localPatchPath, decodedPatch, { backup: true })
-    written.push('profile/cordis.patch.yml')
+    const decodedPatch = decodePortableText(merged.content, { homeDir, dshHome, extraPathMap: {...Object.fromEntries(cfg.extraPaths.map(r=>[r.id,r.rootPath])),...activeExtraMap} })
+    if(!/\{\{EXTRA:/.test(decodedPatch)){
+      const final=keepTun(decodedPatch,separateTun(localPatchRaw).held)
+      if(final!==localPatchRaw){stage(localPatchPath,final);written.push('profile/cordis.patch.yml')}
+    }else skippedUnsafe.push({path:patchKey,reason:'本机路径未选择'})
   }
 
   // 3. 还原 compatibility.json 与 pnpm-workspace.yaml
   for (const fname of ['compatibility.json', 'pnpm-workspace.yaml']) {
     const content = remoteFilesMap[`snapshot/profile/${fname}`]
     if (typeof content !== 'string') continue
-    writeFileAtomic(path.join(profileDir, fname), content, { backup: true })
+    stage(path.join(profileDir,fname),content)
     written.push(`profile/${fname}`)
   }
 
   // 4. 还原用户级技能（~/.agents/skills 与 ~/.dsh/skills）
   const writeTreeEntry = (rootDir, relPosix, content, label) => {
     const sec = inspectFilePath(relPosix)
-    if (sec.blocked && sec.category === 'secret') {
+    if (sec.blocked || /(?:^|\/)\.\.?(?:\/|$)|[\\:]/.test(relPosix) || path.isAbsolute(relPosix)) {
       skippedUnsafe.push({ path: label, reason: sec.reason })
       return
     }
+    if(fs.existsSync(rootDir)&&fs.lstatSync(rootDir).isSymbolicLink())throw Error('目标目录是链接')
     const targetAbs = path.join(rootDir, ...relPosix.split('/'))
     const unsafe = checkSafeWriteTarget(rootDir, targetAbs)
     if (unsafe) {
       skippedUnsafe.push({ path: label, reason: unsafe })
       return
     }
-    writeFileAtomic(targetAbs, content)
+    if(fs.existsSync(targetAbs)&&(label.startsWith('snapshot/custom/')||label.startsWith('snapshot/plugin-data/'))&&conflictResolutions[label]!=='remote'){
+      skippedUnsafe.push({path:label,reason:'目标已有文件，需明确选择云端'});return
+    }
+    stage(targetAbs,content)
     written.push(label)
   }
 
   for (const [snapPath, content] of Object.entries(remoteFilesMap || {})) {
     if (typeof content !== 'string') continue
-    if (snapPath.startsWith('snapshot/skills/agents/')) {
+    if(snapPath==='snapshot/safety/rule.json'){
+      const rule=JSON.parse(content)
+      if(!Array.isArray(rule.command_tools))throw Error('命令保护规则格式不完整')
+      writeTreeEntry(homeDir,'.cc-safety-net/rules/rule.json',content,snapPath)
+    }else if (snapPath.startsWith('snapshot/skills/agents/')) {
       const rel = snapPath.slice('snapshot/skills/agents/'.length)
       writeTreeEntry(path.join(homeDir, '.agents', 'skills'), rel, content, snapPath)
     } else if (snapPath.startsWith('snapshot/skills/dsh/')) {
       const rel = snapPath.slice('snapshot/skills/dsh/'.length)
       writeTreeEntry(path.join(dshHome, 'skills'), rel, content, snapPath)
     } else if (includePluginData && snapPath.startsWith('snapshot/plugin-data/')) {
-      if (snapPath === 'snapshot/plugin-data/dsh-purge/tuning.json') {
+      if(snapPath==='snapshot/plugin-data/mnemon/runtime/USER.md'){
+        writeTreeEntry(homeDir,'.mnemon/runtime/USER.md',content,snapPath)
+      }else if (snapPath === 'snapshot/plugin-data/dsh-purge/tuning.json') {
         const decoded = decodePortableText(content, { homeDir, dshHome, extraPathMap: activeExtraMap })
         writeTreeEntry(path.join(dshHome, 'dsh-purge'), 'tuning.json', decoded, snapPath)
       } else if (snapPath === 'snapshot/plugin-data/storages/workspace.json') {
@@ -897,7 +988,18 @@ export function writeRestoredSnapshotFiles({
       const rel = rest.slice(slash + 1)
       const destRoot = activeExtraMap[ruleId]
       if (!destRoot) continue // 未授权映射的新电脑目录一律 Fail-Closed 跳过
-      writeTreeEntry(destRoot, rel, content, snapPath)
+      const single=remoteManifest.customRules.find(r=>r.id===ruleId)?.isSingleFile
+      const raw=/^(.+\/)?cordis\.patch\.ya?ml$/i.test(rel)?separateTun(content).clean:content
+      const decoded=decodePortableText(raw,{homeDir,dshHome,extraPathMap:activeExtraMap})
+      if(/\{\{EXTRA:/.test(decoded)){skippedUnsafe.push({path:snapPath,reason:'未映射'});continue}
+      if(single && rel.includes('/'))throw Error('单个文件路径无效')
+      const target=single?destRoot:path.join(destRoot,rel)
+      let result=decoded
+      if(/(?:^|\/)cordis\.patch\.ya?ml$/i.test(rel)&&fs.existsSync(target)){
+        if(checkSafeWriteTarget(single?path.dirname(destRoot):destRoot,target))throw Error('不安全的设置目录')
+        result=keepTun(decoded,separateTun(fs.readFileSync(target,'utf8')).held)
+      }
+      writeTreeEntry(single?path.dirname(destRoot):destRoot,single?path.basename(destRoot):rel,result,snapPath)
     }
   }
 
@@ -905,28 +1007,47 @@ export function writeRestoredSnapshotFiles({
   const nextExtraPaths = [...cfg.extraPaths]
   for (const rm of remoteManifest?.customRules || []) {
     const mapped = activeExtraMap[rm.id]
-    if (!mapped) continue
+    if (!mapped || !Object.keys(remoteFilesMap).some(k=>k.startsWith('snapshot/custom/'+rm.id+'/')) && Object.keys(requestedFiles).some(k=>k.startsWith('snapshot/custom/'+rm.id+'/'))) continue
     const idx = nextExtraPaths.findIndex(x => x.id === rm.id)
     const entry = {
       id: rm.id,
       name: rm.name || rm.id,
       rootPath: mapped,
       mode: rm.mode || 'scripts-config',
-      includeExts: [],
-      excludeNames: [],
+      includeExts: rm.includeExts||[],
+      excludeNames: rm.excludeNames||[],
     }
-    if (idx >= 0) nextExtraPaths[idx] = { ...nextExtraPaths[idx], rootPath: mapped }
+    if (idx >= 0) nextExtraPaths[idx] = { ...nextExtraPaths[idx], ...entry }
     else nextExtraPaths.push(entry)
   }
   const updatedConfig = normalizeSnapshotConfig({
     ...cfg,
-    includePluginData: cfg.includePluginData || (includePluginData && (remoteManifest?.includedModules || []).includes('plugin-data')),
+    includePluginData: cfg.includePluginData || (includePluginData && written.some(k=>k.startsWith('snapshot/plugin-data/'))),
     extraPaths: nextExtraPaths,
   })
 
+  const patch=queue.get(foldCase(path.resolve(profileDir,'cordis.patch.yml')))
+  if(patch){
+    for(const m of patch.data.matchAll(/^\s*name:\s*["']?([^'"\r\n]+?\.m?js)['"]?\s*$/gm)){
+      if(path.isAbsolute(m[1])&&!fs.existsSync(m[1])&&!queue.has(foldCase(path.resolve(m[1]))))throw Error('请先准备配置所需的本地脚本：'+path.basename(m[1]))
+    }
+  }
+  for(const {dest,data} of queue.values()){
+    if(!/\.json$/i.test(dest))continue
+    try{JSON.parse(data.replace(/^\uFEFF/,''))}catch{throw Error('还原后的 JSON 格式无效：'+path.basename(dest))}
+  }
+  for(const {dest,data} of queue.values()){
+    writeFileAtomic(dest,data)
+    if(fs.readFileSync(dest,'utf8')!==data)throw Error('还原回读不一致：'+path.basename(dest))
+  }
   // 重新采集一次本机摘要作为新的三方同步基线
   const postSnap = collectLocalSnapshot({ dshHome, profileDir, guardDir, snapshotConfig: updatedConfig, homeDir })
-  const nextBaseFiles = { ...postSnap.digests }
+  const nextBaseFiles = {...baseline?.files}
+  for(const [p,c] of Object.entries(requestedFiles)){
+    if(conflictResolutions[p]==='local'||decisions.get(p)==='keep')continue
+    if(postSnap.digests[p] && postSnap.digests[p]===digestFileContent(p,c))nextBaseFiles[p]=postSnap.digests[p]
+  }
+  for(const [k,a] of decisions)if(a==='same' && postSnap.digests[k])nextBaseFiles[k]=postSnap.digests[k]
   if (baseline?.files && Array.isArray(remoteManifest?.includedModules)) {
     const prevPlanDiff = diffThreeWay({
       base: baseline.files,
@@ -945,10 +1066,11 @@ export function writeRestoredSnapshotFiles({
     version: 1,
     updatedAt: new Date().toISOString(),
     files: nextBaseFiles,
-    cordisPatchBase: finalPatchPortableForBase ?? postSnap.files.find(f => f.path === 'snapshot/profile/cordis.patch.yml')?.content ?? null,
+    cordisPatchBase: nextBaseFiles[patchKey]===postSnap.digests[patchKey] && postSnap.digests[patchKey] ? finalPatchPortableForBase ?? baseline?.cordisPatchBase ?? null : baseline?.cordisPatchBase ?? null,
   }
 
   return {
+    backup:bak,
     written,
     skippedUnsafe,
     updatedConfig,
