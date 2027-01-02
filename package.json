@@ -1,6 +1,6 @@
 {
   "name": "@autner/dsh-environment-manager",
-  "version": "0.6.0-rc.1",
+  "version": "0.7.0",
   "description": "DeepSeek Harness environment manager: plugin health, version rollback, local manifests, portable backups and restore. Formerly @autner/dsh-compat-keeper.",
   "icon": "assets/logo.svg",
   "license": "MIT",

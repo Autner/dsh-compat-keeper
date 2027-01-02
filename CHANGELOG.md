@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.7.0 — 2027-01-02 · GitHub
+
+- 中文为默认界面语言。点击右上角的翻译图标或语言名称即可切换到英语，选择保存在本机。
+- 插件名按语言匹配，保留多语言搜索。修复备份范围选项重叠、侧栏与窗口标题栏冲突、窄窗口换行和深色模式下的可读性问题。
+- 默认 README 改为中文，新增英文版及两种语言的环境总览、备份范围实测截图。沿用旧版备份格式。此版本未发布到 npm。
+
+- Added a Chinese/English language picker with a translation icon and a locally saved preference. Chinese is the default.
+- Fixed plugin title selection, overlapping backup options, title-bar clearance, narrow layouts and dark mode contrast. Multilingual search remains available.
+- Added separate Chinese and English guides with screenshots from DSH. The backup format is unchanged. GitHub only; not published to npm.
+
 ## 0.6.0-rc.1 — GitHub source preview / 源码预览版（未发布到 npm）
 
 - 仓库更名为 Autner/dsh-environment-manager。沿用旧版数据目录、接口及清单格式，保留本机管理器的启停状态。

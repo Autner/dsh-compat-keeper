@@ -170,25 +170,46 @@ function extractJsDeepseekSpecifiers(pkgDir, manifest) {
  * 读取插件的本地化展示名称（用于在「我的」列表行匹配并显示圆点标记）
  */
 function extractDisplayNames(pkgDir, manifest) {
+  // Keep all aliases for search and status dots. Choose the Chinese label by locale,
+  // not by shared Han characters or the filesystem's directory order.
   const names = new Set()
-  if (manifest?.dsh?.title) names.add(String(manifest.dsh.title))
-  if (manifest?.displayName) names.add(String(manifest.displayName))
+  const titles = new Map()
+  function add(value, locale = 'default') {
+    if (typeof value !== 'string' || !value.trim()) return
+    const title = value.trim()
+    names.add(title)
+    if (!titles.has(locale)) titles.set(locale, title)
+  }
+  for (const field of [manifest?.dsh?.title, manifest?.displayName]) {
+    if (field && typeof field === 'object') {
+      for (const [locale, value] of Object.entries(field)) add(value, locale.toLowerCase().replaceAll('_', '-'))
+    } else add(field)
+  }
   const localeDirs = ['locale', 'locales']
   for (const ld of localeDirs) {
     const dir = path.join(pkgDir, ld)
     if (!fs.existsSync(dir)) continue
     try {
       for (const fn of fs.readdirSync(dir)) {
-        if (!fn.endsWith('.json')) continue
+        if (!fn.toLowerCase().endsWith('.json')) continue
+        const locale = fn.slice(0, -5).toLowerCase().replaceAll('_', '-')
         const j = readJsonSafe(path.join(dir, fn), null)
         if (!j || typeof j !== 'object') continue
         for (const cand of [j.meta?.title, j.title, j.name, j.meta?.name]) {
-          if (typeof cand === 'string' && cand.trim()) names.add(cand.trim())
+          add(cand, locale)
         }
       }
     } catch { /* ignore */ }
   }
-  return [...names]
+  const english = ['en', 'en-us', 'en-gb', ...[...titles.keys()].filter(tag => tag.startsWith('en-')).sort()]
+  const enTitle = english.map(tag => titles.get(tag)).find(Boolean)
+  const chinese = ['zh-cn', 'zh-hans-cn', 'zh-hans', 'zh', 'zh-sg', 'zh-hant', 'zh-tw', 'zh-hk']
+  return {
+    displayNames: [...names],
+    zhTitle: chinese.map(tag => titles.get(tag)).find(Boolean),
+    enTitle,
+    defaultTitle: enTitle || titles.get('default'),
+  }
 }
 
 /**
@@ -937,7 +958,7 @@ const pluginResults = []
     pluginResults.push({
       id: name,
       version: installedVer,
-      displayNames: manifest ? extractDisplayNames(pkgDir, manifest) : [],
+      ...(manifest ? extractDisplayNames(pkgDir, manifest) : { displayNames: [] }),
       declared,
       source: deps[name] || 'npm',
       enabled: enabledBundles.has(name),

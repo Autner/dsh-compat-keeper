@@ -24,6 +24,157 @@ window.__ModuleLoader__.load({
       className: 'env-brand', src: BRAND_URI, width: size, height: size,
       style: { flex: 'none', display: 'block' }, alt: '', 'aria-hidden': true, draggable: false,
     })
+    // UI-only preference. Do not include it in snapshots or DSH profile settings.
+    const LANGUAGE_KEY = TAB_ID + '.language'
+    let language = 'zh'
+    try {
+      if (window.localStorage.getItem(LANGUAGE_KEY) === 'en') language = 'en'
+    } catch { /* storage unavailable: keep the Chinese default */ }
+    const languageListeners = new Set()
+    function subscribeLanguage(fn) {
+      languageListeners.add(fn)
+      return () => languageListeners.delete(fn)
+    }
+    function useLanguage() {
+      return React.useSyncExternalStore(subscribeLanguage, () => language, () => 'zh')
+    }
+    function setLanguage(next) {
+      if (next !== 'zh' && next !== 'en') return
+      try { window.localStorage.setItem(LANGUAGE_KEY, next) } catch { /* session only */ }
+      language = next
+      for (const notify of languageListeners) notify()
+      scheduleSyncListDots()
+    }
+    function tr(zh, en, ...values) {
+      const template = language === 'en' ? en : zh
+      return values.length ? template.replace(/\{(\d+)\}/g, (_, i) => String(values[i])) : template
+    }
+    function TabLabel() {
+      useLanguage()
+      return tr('环境管理', 'Environment')
+    }
+    function localizedTitle(plugin) {
+      const base = plugin.defaultTitle || ''
+      if (language === 'en') return plugin.enTitle || (!/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(base) && base) || plugin.id
+      return plugin.zhTitle || plugin.enTitle || (!/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(base) && base) || plugin.id
+    }
+
+    // Translate only messages from the manager. Never rewrite notes, paths, report contents or user input.
+    const messages = new Map(Object.entries({
+      '已连接': 'Connected', '已断开': 'Disconnected', '已自动连接': 'Connected automatically',
+      '正在自动连接': 'Connecting automatically', '尚未连接': 'Not connected',
+      '暂时离线，一分钟后重试': 'Offline. Retrying in one minute.',
+      '自动连接失败，请核对账号、密码及目录权限': 'Auto-connect failed. Check your account, password and folder permissions.',
+      '环境备份': 'Environment backup', '未映射': 'Not mapped', '无': 'None', '与上次相同': 'Unchanged',
+      '版本不同': 'Different versions', '尚未核实安装': 'Installation unverified', '安装来源不一致': 'Different sources',
+      '本机路径未选择': 'Local path not selected', '目标已有文件，需明确选择云端': 'Target exists. Choose Use cloud to overwrite.',
+      '旧停止脚本不可恢复': 'Legacy stop script cannot be restored',
+      '未选择模型备份目录，暂不包含本地模型配置': 'Local model settings omitted: model folder not selected',
+      '旧版机器专属工具，不迁移': 'Older device-specific tool excluded',
+      '目录链接': 'Folder link', '不在备份范围内': 'Outside backup scope', '超过 1 MB': 'Over 1 MB', '非文本': 'Not text',
+      '只能读取 · 服务未提供可靠版本号': 'Read-only · Server lacks reliable version IDs',
+      '可读取 · 写入尚未验证': 'Readable · Writes not tested',
+      '只能读取 · 缺少可靠版本号': 'Read-only · No reliable version ID',
+      '无法验证版本变化': 'Unable to verify version changes',
+      '可读写 · 已验证防覆盖': 'Read/write · Overwrite protection verified',
+      '不支持防覆盖，请更换服务': 'Overwrite protection unavailable. Choose another service.',
+      '未找到该 WebDAV 目录，请先创建': 'WebDAV folder missing. Create it first.',
+      '请输入已有 WebDAV 目录的网址': 'Enter the URL of an existing WebDAV folder',
+      '使用 HTTPS 目录地址，账号和应用密码请单独填写': 'Use an HTTPS folder URL. Enter username and app password separately.',
+      'WebDAV 未响应，请检查地址或网络；不跟随跳转': 'WebDAV not responding. Check URL and network. Redirects are not followed.',
+      '云端已变化或另一台电脑正在备份，请先拉取最新记录并核对差异': 'Cloud changes or another backup detected. Fetch the latest version and review changes.',
+      '更早的记录不可用': 'Earlier history unavailable',
+      '部分旧版缺失或读取失败，已保留可用版本': 'Some old versions are unavailable. Readable versions retained.',
+      '历史记录校验失败': 'History verification failed', '无效的历史记录': 'Invalid history entry',
+      'WebDAV 文件不是有效备份': 'Invalid WebDAV backup', 'WebDAV 备份清单异常': 'Invalid WebDAV manifest',
+      '备份内容与清单不符，未写入': 'Backup does not match manifest. Nothing written.',
+      '合并后超过 10 MB，请缩减备份范围': 'Merged size exceeds 10 MB. Reduce backup scope.',
+      '文件路径或内容异常': 'Invalid file path or content',
+      '此文件已从云端删除，请明确选择重新上传': 'Deleted in cloud. Explicitly select to upload again.',
+      '发现疑似凭据或本机网段，未上传': 'Possible credentials or local network ranges found. Upload blocked.',
+      '备份文件过大': 'Backup too large', 'WebDAV 文件过大': 'WebDAV file too large',
+      '该目录尚无环境备份': 'No backups in this folder', '找不到此历史记录': 'History entry not found',
+      '服务不提供强版本标记，已阻止覆盖': 'No strong version ID. Overwrite blocked.',
+      '旧版未能留档，停止写入': 'Previous version could not be saved. Write stopped.',
+      '无法读取本机 GitHub 授权，请重新连接': 'Cannot read local GitHub authorization. Reconnect.',
+      '本机没有可用的受保护存储，仅支持本次连接': 'Secure storage unavailable. Session only.',
+      '本机密码保管不可用，请重新连接或只用本次': 'Secure storage unavailable. Reconnect or use this session only.',
+      '本机保存验证失败': 'Could not verify local save', '未找到该连接': 'Connection not found',
+      '未知的备份位置': 'Unknown destination', '请重新填写连接信息': 'Re-enter connection details',
+      '位置不匹配，请重新连接': 'Destination mismatch. Reconnect.', '请重新连接': 'Reconnect',
+      '手动': 'Manual', '定时': 'Scheduled', '插件更新前': 'Before plugin update',
+      '定时补建（上份不可读）': 'Scheduled replacement (previous copy unreadable)',
+      '无版本上限': 'No upper version limit', 'peerDependencies 限定': 'Peer requirements',
+      '当前版本已获得兼容许可；运行情况以启动检查为准。': 'Override granted. Startup checks determine runtime status.',
+      '用户在使用中发现小 bug，手动暂停（保留配置，发新版自动复查）。': 'Paused manually. Settings retained. New releases are checked automatically.',
+      '你手动标记为使用中存在小 bug，已暂时停用（保留配置，插件发新版时自动复查）。': 'Paused manually. Settings retained. New releases are checked automatically.',
+      '步骤 1/4：正在拉取存档、全量演练并本机留底备份…': '1/4 · Fetching, checking and saving a local copy…',
+      '正在临时目录试装并核对版本…': 'Testing installation and verifying versions…',
+      '步骤 2/4：本机插件已齐备，跳过安装': '2/4 · All plugins installed, skipping installation',
+      '步骤 3/4：正在还原启停状态、配置与自定义目录…': '3/4 · Restoring plugin states, settings and folders…',
+      '步骤 4/4：正在只读检查兼容性…': '4/4 · Checking compatibility (read-only)…',
+      'URL 来源缺少包名，请写成「包名 — https://...」': 'Missing package name. Use name — https://...',
+      '不是有效的插件包名或安装来源': 'Invalid plugin name or source',
+      'JSON 结构不支持：根级应为插件数组，或包含 plugins 数组的对象': 'Expected a JSON array or an object with a plugins array',
+      '超过 1 MB 上限': 'Exceeds 1 MB', '跳过符号链接': 'Skipped symbolic link', '跳过二进制文件': 'Skipped binary',
+      '脚本与配置模式跳过二进制/引擎目录': 'Skipped binary or engine folder',
+      '脚本与配置模式跳过二进制/模型目录': 'Skipped binary or model folder',
+      '命中自定义排除目录': 'Excluded folder',
+    }))
+    const messagePatterns = [
+      [/^已变化 · ([a-f0-9]+)$/, 'Changed · $1'],
+      [/^WebDAV 操作失败（HTTP (\d+)），请检查目录、权限和应用密码$/, 'WebDAV HTTP $1. Check folder, permissions and app password.'],
+      [/^请手动清理测试文件 (.+)$/, 'Remove test file manually: $1'],
+      [/^恢复失败：(.+)$/s, 'Restore failed: $1'],
+      [/^恢复过程出现异常：(.+)$/s, 'Restore error: $1'],
+      [/^跨版更新过程出现异常：(.+)$/s, 'Update error: $1'],
+      [/^原生兼容当前 DSH (.+)，无需任何干预。$/, 'Compatible with DSH $1. No action needed.'],
+      [/^已主动停用 · 静态体检通过，原生兼容当前 DSH (.+)。$/, 'Disabled. Check passed for DSH $1.'],
+      [/^已主动停用 · 静态体检通过（仅版本声明过旧：(.+)，重新启用时可自动跨版放行）。$/, 'Disabled. Check passed. Outdated requirement: $1. Override available when enabled.'],
+      [/^已主动停用 · 本地 node_modules 中未找到 (.+) 的安装目录。$/, 'Disabled. $1 not found in node_modules.'],
+      [/^本地 node_modules 中未找到 (.+) 的安装目录，已暂停。$/, 'Paused. $1 not found in node_modules.'],
+      [/^已主动停用 · 静态体检发现引用了当前 DSH (.+?) 已移除的内置模块：(.+)（重新启用前需更新）。$/, 'Disabled. DSH $1 removed $2. Update before enabling.'],
+      [/^静态体检发现引用了当前 DSH (.+?) 已移除的内置模块：(.+)。已自动暂停保护软件稳定。$/, 'DSH $1 removed $2. Automatically paused.'],
+      [/^静态体检发现引用了当前 DSH (.+?) 已移除的内置模块：(.+)。建议暂停该插件；.*$/, 'DSH $1 removed $2. Pause recommended. Read-only; no changes made.'],
+      [/^仅版本号声明过旧（要求 (.+)），静态体检通过，已自动签发 (.+) 通行证放行。$/, 'Outdated requirement: $1. Check passed. Override granted for $2.'],
+      [/^仅版本号声明过旧（要求 (.+)），静态体检通过，可签发 (.+) 通行证放行。当前为只读体检，尚未写入 compatibility.json。$/, 'Outdated requirement: $1. Check passed. Override available for $2. Read-only; no changes made.'],
+      [/^启动加载失败（运行异常）：(.+)。可先暂停或复制诊断给 AI 修复。$/s, 'Startup failed: $1. Pause or copy diagnostics.'],
+      [/^步骤 2\/4：正在安装或核对插件 (.+)$/, '2/4 · Installing or checking $1'],
+      [/^包名格式无效（(.+)）$/, 'Invalid package name ($1)'],
+      [/^安装来源或版本格式无效（(.+)）$/, 'Invalid source or version ($1)'],
+      [/^GitHub 来源格式无效（(.+)）$/, 'Invalid GitHub source ($1)'],
+      [/^JSON 语法错误：(.+)$/s, 'Invalid JSON: $1'],
+      [/^第 (\d+) 项格式无效：应为字符串或包含 name 字段的对象$/, 'Item $1: expected a string or object with a name'],
+      [/^脚本与配置模式跳过 (.+) 文件$/, 'Scripts and settings only: skipped $1 file'],
+      [/^跳过不可同步目录 (.+)$/, 'Skipped unsupported folder $1'],
+      [/^跳过备份\/系统临时文件 (.+)$/, 'Skipped backup or temporary file $1'],
+      [/^跳过系统或会话临时文件 (.+)$/, 'Skipped temporary file $1'],
+      [/^永久排除(?:敏感凭据文件|疑似凭据文件|私钥\/证书容器) (.+)$/, 'Excluded sensitive file $1'],
+      [/^跳过二进制\/日志大文件 (.+)$/, 'Skipped large binary or log $1'],
+      [/^命中自定义排除项 (.+)$/, 'Custom exclusion $1'],
+      [/^不在自定义包含后缀内 (.+)$/, 'Extension not selected $1'],
+      [/^目录补回完成（(.+)）：写入 (\d+) 项；未改动其他配置。请确认后重启。$/, 'Restored $1: $2 items written. Other settings unchanged. Review and restart.'],
+      [/^恢复完成：处理 (\d+) 个插件(?:（跳过未锁定 (\d+) 个）)?，写入 (\d+) 项配置\/文件(?:，同步删除 (\d+) 项)?，已完成兼容性体检。请点击「⚡ 立即重启生效」。$/, (_,count,skip,writes,deleted) => 'Compatibility checked. Plugins: '+count+', skipped: '+(skip||0)+', written: '+writes+', deleted: '+(deleted||0)+'. Restart now.'],
+      [/^跨版更新完成：成功 (\d+\/\d+) 个，失败 (\d+) 个.*$/, 'Updated: $1. Failed: $2. Rollback records saved. Restart now.'],
+      [/^恢复完成：成功安装 (\d+\/\d+) 个，失败 (\d+) 个；自动放行 (\d+) 个跨版插件，隔离 (\d+) 个异常插件。.*$/, 'Installed: $1. Failed: $2. Overrides: $3. Quarantined: $4. Restart now.'],
+      [/^恢复失败（已自动回滚到恢复前状态）：(.+)$/s, 'Restore failed. Previous state restored: $1'],
+    ]
+    function message(value) {
+      if (language !== 'en' || !value || typeof value !== 'string') return value
+      if (messages.has(value)) return messages.get(value)
+      for (const [pattern, replacement] of messagePatterns) {
+        if (pattern.test(value)) return value.replace(pattern, replacement)
+      }
+      return value
+    }
+    function pluginReason(p) {
+      if (language === 'en' && p.issueKind === 'pending-deps') {
+        return 'Not running. Waiting for dependencies: ' + (p.missingServices?.join(', ') || 'service unavailable') +
+          (p.renameHints?.length ? '. Possible renames: ' + p.renameHints.join('; ') : '')
+      }
+      return message(p.reason)
+    }
+
     const STYLE_ID = 'dsh-environment-manager-styles'
 
     // ===== 轻量样式注入（高区分度现代卡片风格，自适应浅色/深色主题） =====
@@ -109,7 +260,8 @@ window.__ModuleLoader__.load({
         .dpg-input{width:100%;padding:7px 11px;border-radius:8px;border:1px solid var(--dsw-alias-border-primary, rgba(15,23,42,.18));background:var(--dsw-alias-bg-primary, #ffffff);color:inherit;font-size:12.5px;box-sizing:border-box;outline:none}
         .dpg-input:focus{border-color:#2563eb;box-shadow:0 0 0 3px rgba(37,99,235,.12)}
         .dpg-pre{background:#0f172a;color:#e2e8f0;padding:12px 14px;border-radius:9px;font-family:ui-monospace,Consolas,monospace;font-size:12px;white-space:pre-wrap;max-height:260px;overflow:auto;line-height:1.5}
-        .dpg-banner{position:fixed;bottom:20px;right:24px;z-index:99999;max-width:560px;width:calc(100% - 48px);padding:12px 15px;border-radius:11px;display:flex;align-items:center;gap:10px;box-shadow:0 12px 32px rgba(0,0,0,.18);font-size:12.5px;border:1px solid transparent;pointer-events:auto;-webkit-app-region:no-drag;app-region:no-drag}
+        .dpg-banner{flex-wrap:wrap;box-sizing:border-box;overflow-wrap:anywhere;max-height:calc(100dvh - 76px);overflow:auto;position:fixed;bottom:20px;right:24px;z-index:99999;max-width:560px;width:calc(100% - 48px);padding:12px 15px;border-radius:11px;display:flex;align-items:center;gap:10px;box-shadow:0 12px 32px rgba(0,0,0,.18);font-size:12.5px;border:1px solid transparent;pointer-events:auto;-webkit-app-region:no-drag;app-region:no-drag}
+        .dpg-banner .dpg-btn{white-space:normal;max-width:100%}
         .dpg-banner *{pointer-events:auto;-webkit-app-region:no-drag;app-region:no-drag}
         .dpg-banner.info{background:#eff6ff;color:#1e3a8a;border-color:#93c5fd}
         .dpg-banner.warn{background:#fffbeb;color:#92400e;border-color:#fcd34d}
@@ -173,7 +325,7 @@ main{padding:27px 0 24px}
 .card{background:var(--paper);border:1px solid var(--line);border-radius:20px;box-shadow:var(--shadow)}
 .feature{position:relative;isolation:isolate;overflow:hidden;padding:23px 26px;display:flex;flex-direction:column;align-items:flex-start}
 .hero{background:var(--wash);border-color:var(--heroedge)}
-.feature .label{font-size:13px;font-weight:550;color:var(--sub);gap:8px;height:23px}
+.feature .label{font-size:13px;font-weight:550;color:var(--sub);gap:8px;min-height:23px;flex-wrap:wrap}
 .label .i{width:19px;height:19px}
 .feature h1,.feature h2{margin-top:11px;line-height:1.38;font-size:25px;letter-spacing:-.4px}
 .feature p{margin:5px 0 22px;font-size:13px;line-height:1.6}
@@ -222,7 +374,34 @@ input::placeholder,textarea::placeholder{color:var(--sub);opacity:.87}
 .rec:last-child{border:0}.rec .grow{overflow-wrap:anywhere}.rec p{font-size:12.5px;margin-top:3px}
 
   .pill.connected{background:var(--mint);color:var(--green)}
-  .env-title{margin:0 0 16px;font-size:17px}
+  .env-title{margin:0 0 16px;font-size:17px;flex-wrap:wrap}
+  .env-title .end{flex-wrap:wrap}
+  .env-language-picker{position:relative;display:inline-flex;align-items:center;flex:none;max-width:100%}
+  .env-language-picker .i{position:absolute;inset-inline-start:10px;width:20px;height:20px;stroke-width:2;color:var(--blue);pointer-events:none}
+  .env-language{font-size:13px;font-weight:550;height:34px;padding-inline:36px 8px;border:1px solid var(--heroedge);border-radius:9px;cursor:pointer;background:var(--tint);color:var(--ink)}
+  /* These legacy controls must use the panel theme, not the host's theme. */
+  .dpg-radio-card,.dpg-step,.dpg-strip{background:var(--paper);color:var(--ink);border-color:var(--border)}
+  .dpg-radio-card:hover{border-color:var(--blue)}
+  .dpg-radio-card.selected{background:var(--tint);border-color:var(--blue)}
+  .dpg-step{opacity:1;color:var(--sub)}
+  .dpg-step.done,.dpg-badge.green{color:var(--green);background:var(--mint)}
+  .dpg-badge.amber{color:var(--orange);background:var(--gold)}
+  .dpg-badge.red{color:var(--red);background:var(--rose)}
+  .dpg-badge.blue,.dpg-btn.soft-active{color:var(--blue);background:var(--tint)}
+  .dpg-strip-sub{color:var(--sub)}
+  .dpg-grid-2{grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr))}
+  .dpg-grid-3{grid-template-columns:repeat(3,minmax(0,1fr))}
+  @media(max-width:540px){.dpg-grid-3{grid-template-columns:1fr}}
+  .env-language:hover,.env-language:focus-visible{border-color:var(--blue)}
+  .btn,.sheetBody button,.records button,.tab,.link{white-space:normal;max-width:100%;overflow-wrap:anywhere}
+  .sheetTop{flex-wrap:wrap}
+  .sheetTop strong{flex:1;min-width:0}
+  .sheetBody .dpg-card label:has(>input[type=radio]),
+  .sheetBody .decision label{display:flex;align-items:flex-start;gap:6px;min-width:0;max-width:100%;line-height:1.55;white-space:normal}
+  .sheetBody .dpg-card label>input[type=radio],
+  .sheetBody .decision label input{flex:none;margin:4px 0 0}
+  .sheetBody .decision label+label{margin-top:2px}
+  .sheetBody .dpg-card div:has(>label>input[type=radio]){flex-wrap:wrap;max-width:100%}
   .item{min-height:64px}
   .listArea{overflow:hidden}
   .tabs{gap:14px;row-gap:6px;padding-block:6px}
@@ -237,19 +416,26 @@ input::placeholder,textarea::placeholder{color:var(--sub);opacity:.87}
   .stack label input{margin-top:6px}
   .stack .rec.wrap{display:flex;gap:8px;padding:12px}
   .stack .rec{white-space:pre-line;display:block;background:var(--hover);border-radius:12px}
-  dialog{width:min(570px,100vw - 24px);height:calc(100dvh - 24px);margin:12px 12px 12px auto;border:none;padding:0;border-radius:20px;background:var(--paper);color:var(--ink);box-shadow:0 24px 70px #0a173440;max-width:none;max-height:none}
+  /* The desktop window buttons can overlay the first 40 CSS pixels. */
+  dialog{--sheet-top:calc(max(40px, env(titlebar-area-height, 0px)) + 12px);width:min(570px,100vw - 24px);height:calc(100dvh - var(--sheet-top) - 12px);margin:var(--sheet-top) 12px 12px auto;border:none;padding:0;border-radius:20px;background:var(--paper);color:var(--ink);box-shadow:0 24px 70px #0a173440;max-width:none;max-height:none}
   dialog[open]{display:flex;flex-direction:column}
   dialog::backdrop{background:var(--veil);backdrop-filter:blur(3px)}
-  .sheetTop{padding:16px 21px;border-bottom:1px solid var(--line)}
+  .sheetTop{flex:none;padding:16px 21px;border-bottom:1px solid var(--line)}
   .sheetBody{overflow:auto;overscroll-behavior:contain;padding:20px;scrollbar-width:thin}
   .sheetBody .dpg-drawer{padding:0;border:0;margin:0;background:none}
-  .sheetBody button.dpg-btn{width:auto;min-width:max-content;min-height:31px;flex-shrink:0;overflow-wrap:normal}
+  .sheetBody button.dpg-btn{width:auto;min-width:0;min-height:31px;max-width:100%;overflow-wrap:anywhere}
   .sheetBody .dpg-actions{max-width:100%}
   .sheetBody .dpg-card{border-radius:12px}
   .sheetBody .dpg-card:has(.decision){background:var(--hover);border-color:var(--line);color:var(--ink)}
   .sheetBody .dpg-drawer>.dpg-row:first-child .dpg-actions button:last-child,.sheetBody .dpg-drawer>.dpg-row:first-child>button:last-child{display:none}
   .sheetBody .dpg-drawer>.dpg-row:first-child .dpg-actions,.sheetBody .dpg-drawer>.dpg-row:first-child select{width:100%!important}
   .sheetBody .dpg-row>*,.sheetBody .dpg-list-row>*{min-width:0!important}
+  .scopeOption{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:start;gap:10px;padding:13px 14px;cursor:pointer;line-height:1.5}
+  .scopeOption+.scopeOption{border-top:1px solid var(--line)}
+  .scopeOption input{margin:4px 0 0}
+  .scopeOption small{display:block;color:var(--sub);font-size:12px;margin-top:3px;overflow-wrap:anywhere}
+  .scopeOption.runtime{background:var(--hover);padding-inline-start:36px;grid-template-columns:auto minmax(0,1fr)}
+  .scopeOption:hover{background:var(--tint)}
   .sheetBody .decision>div{font-size:13px}
   .sheetBody .decision label{font-size:13px!important}
   .sheetBody .dpg-drawer>.dpg-row:last-child{position:sticky;bottom:-20px;padding-block:12px;background:var(--paper);border-top:1px solid var(--line);margin-bottom:0}
@@ -396,20 +582,21 @@ input::placeholder,textarea::placeholder{color:var(--sub);opacity:.87}
           ? 'amber'
           : 'green'
         const statusLabel = matched.status === 'paused'
-          ? '🔴 已暂停'
+          ? tr("🔴 已暂停", "🔴 Paused")
           : matched.status === 'issue'
-          ? (matched.issueKind === 'pending-deps' ? '🔴 等待依赖' : '🔴 启动异常')
+          ? (matched.issueKind === 'pending-deps' ? tr("🔴 等待依赖", "🔴 Waiting for dependencies") : tr("🔴 启动异常", "🔴 Startup failed"))
           : matched.status === 'disabled'
-          ? '⚪ 主动停用'
+          ? tr("⚪ 主动停用", "⚪ Disabled")
           : matched.status === 'bridged'
-          ? '🟡 跨版放行'
-          : '🟢 原生兼容'
-        const tip = `${statusLabel}：${matched.reason}`
+          ? tr("🟡 跨版放行", "🟡 Compatibility override")
+          : tr("🟢 原生兼容", "🟢 Compatible")
+        const tip = `${statusLabel}${tr('：', ': ')}${pluginReason(matched)}`
 
         if (existing) {
           const wantClass = `dpg-list-dot ${cls}`
           if (existing.className !== wantClass) existing.className = wantClass
           if (existing.title !== tip) existing.title = tip
+          if (existing.getAttribute('aria-label') !== statusLabel) existing.setAttribute('aria-label', statusLabel)
         } else {
           const dot = document.createElement('span')
           dot.className = `dpg-list-dot ${cls}`
@@ -438,7 +625,7 @@ input::placeholder,textarea::placeholder{color:var(--sub);opacity:.87}
       const res = await fetch(`${API}${endpoint}`, opts)
       const data = await res.json()
       if (!data || data.ok !== true) {
-        throw new Error(data?.error?.message || `请求失败 (${res.status})`)
+        throw new Error(message(data?.error?.message) || tr("请求失败 ({0})", "Request failed ({0})", res.status))
       }
       return data.value
     }
@@ -452,6 +639,7 @@ input::placeholder,textarea::placeholder{color:var(--sub);opacity:.87}
     }
 
     function useGuardState() {
+      useLanguage()
       const [state, setState] = useState(cachedState)
       useEffect(() => {
         const fn = s => setState(s ? { ...s } : null)
@@ -500,7 +688,7 @@ input::placeholder,textarea::placeholder{color:var(--sub);opacity:.87}
         setBusy(true)
         try {
           const r = await apiCall('POST', '/restart')
-          if (!r.scheduled && r.message) window.alert(r.message)
+          if (!r.scheduled && r.message) window.alert(message(r.message))
         } catch (err) {
           window.alert(err.message)
         } finally {
@@ -517,17 +705,17 @@ input::placeholder,textarea::placeholder{color:var(--sub);opacity:.87}
         return h('div', { className: 'dpg-banner danger' },
           h('span', null, '🚨'),
           h('div', { style: { flex: 1 } },
-            h('strong', null, '环境管理器自检失败（已锁定全部配置写入）：'),
-            ' 检测到 DSH 结构变化，为保护配置安全已停止写入。请复制诊断简报交给 AI 快速修复本插件。'
+            h('strong', null, tr("环境管理器自检失败（已锁定全部配置写入）：", "Environment Manager failed its self-check. Changes are locked: ")),
+            tr(" 检测到 DSH 结构变化，为保护配置安全已停止写入。请复制诊断简报交给 AI 快速修复本插件。", " DSH has changed. Writes are blocked to protect your settings. Copy the diagnostic report for troubleshooting.")
           ),
           h('button', {
             className: 'dpg-btn danger sm',
             onClick: async () => {
-              await copyToClipboard(state.selfCheck?.brief || 'dsh-environment-manager 自检失败')
+              await copyToClipboard(state.selfCheck?.brief || tr("dsh-environment-manager 自检失败", "dsh-environment-manager self-check failed"))
               setCopied(true)
               setTimeout(() => setCopied(false), 2000)
             },
-          }, copied ? '✓ 已复制' : '📋 复制给 AI 修复'),
+          }, copied ? tr("✓ 已复制", "✓ Copied") : tr("📋 复制给 AI 修复", "📋 Copy diagnostics")),
           h('button', { className: 'dpg-btn sm', onClick: dismiss }, '✕')
         )
       }
@@ -538,26 +726,26 @@ input::placeholder,textarea::placeholder{color:var(--sub);opacity:.87}
         return h('div', { className: 'dpg-banner info' },
           brandIcon(24),
           h('div', { style: { flex: 1 } },
-            h('strong', null, `DSH ${state.lastDshVersion || ''} 插件配置已更新：`),
-            `当前跨版放行 ${bridgedCount} 个`,
-            pausedCount > 0 ? `，已暂停 ${pausedCount} 个` : '',
-            '。重启后即可生效。'
+            h('strong', null, tr("DSH {0} 插件配置已更新：", "DSH {0} plugin settings updated: ", state.lastDshVersion || '')),
+            tr("当前跨版放行 {0} 个", "{0} overrides", bridgedCount),
+            pausedCount > 0 ? tr("，已暂停 {0} 个", ", {0} paused", pausedCount) : '',
+            tr("。重启后即可生效。", ". Restart to apply.")
           ),
-          h('button', { className: 'dpg-btn primary sm', disabled: busy, onClick: doRestart }, busy ? '正在重启…' : '⚡ 立即重启'),
-          h('button', { className: 'dpg-btn sm', onClick: dismiss }, '稍后')
+          h('button', { className: 'dpg-btn primary sm', disabled: busy, onClick: doRestart }, busy ? tr("正在重启…", "Restarting…") : tr("⚡ 立即重启", "⚡ Restart now")),
+          h('button', { className: 'dpg-btn sm', onClick: dismiss }, tr("稍后", "Later"))
         )
       }
 
       if (issuePlugins.length > 0) {
-        const names = issuePlugins.slice(0, 3).map(p => p.id).join('、')
+        const names = issuePlugins.slice(0, 3).map(p => p.id).join(tr('、', ', '))
         const first = issuePlugins[0]
         return h('div', { className: 'dpg-banner warn' },
           h('span', null, '🔴'),
           h('div', { style: { flex: 1 } },
-            h('strong', null, `检测到 ${issuePlugins.length} 个插件未正常运行：`),
-            `${names}${issuePlugins.length > 3 ? ' 等' : ''}（${first.issueKind === 'pending-deps' && first.missingServices?.length ? `等待依赖 ${first.missingServices.join(', ')}` : '启动异常'}），请前往「插件 → 环境管理」查看详情。`
+            h('strong', null, tr("检测到 {0} 个插件未正常运行：", "{0} plugins are not running: ", issuePlugins.length)),
+            tr("{0}{1}（{2}），请前往「插件 → 环境管理」查看详情。", "{0}{1} ({2}). See Plugins → Environment for details.", names, issuePlugins.length > 3 ? tr(" 等", " and others") : '', first.issueKind === 'pending-deps' && first.missingServices?.length ? tr("等待依赖 {0}", "Missing dependencies: {0}", first.missingServices.join(', ')) : tr("启动异常", "Startup failed"))
           ),
-          h('button', { className: 'dpg-btn sm', onClick: dismiss }, '知道了')
+          h('button', { className: 'dpg-btn sm', onClick: dismiss }, tr("知道了", "Got it"))
         )
       }
 
@@ -565,18 +753,18 @@ input::placeholder,textarea::placeholder{color:var(--sub);opacity:.87}
         return h('div', { className: 'dpg-banner warn' },
           h('span', null, '🕵️'),
           h('div', { style: { flex: 1 } },
-            h('strong', null, `黑匣子捕获运行报错：`),
-            `跨版插件 ${bridgedWithErrors.id} 连续报错 ${bridgedWithErrors.runtimeErrorCount} 次（${bridgedWithErrors.lastRuntimeError || '运行异常'}）`
+            h('strong', null, tr("黑匣子捕获运行报错：", "Runtime errors: ")),
+            tr("跨版插件 {0} 连续报错 {1} 次（{2}）", "{0} failed {1} times in a row ({2})", bridgedWithErrors.id, bridgedWithErrors.runtimeErrorCount, bridgedWithErrors.lastRuntimeError || tr("运行异常", "Runtime error"))
           ),
           h('button', {
             className: 'dpg-btn danger sm',
             onClick: async () => {
-              await apiCall('POST', '/pause', { id: bridgedWithErrors.id, reason: `运行期报错：${bridgedWithErrors.lastRuntimeError}` })
+              await apiCall('POST', '/pause', { id: bridgedWithErrors.id, reason: tr("运行期报错：{0}", "Runtime error: {0}", bridgedWithErrors.lastRuntimeError) })
               await refreshState()
               dismiss()
             },
-          }, '一键暂停'),
-          h('button', { className: 'dpg-btn sm', onClick: dismiss }, '忽略')
+          }, tr("一键暂停", "Pause")),
+          h('button', { className: 'dpg-btn sm', onClick: dismiss }, tr("忽略", "Ignore"))
         )
       }
 
@@ -591,15 +779,15 @@ input::placeholder,textarea::placeholder{color:var(--sub);opacity:.87}
       const item = (state.plugins || []).find(p => p.id === pkgName)
       if (!item || item.status === 'native') return null
       if (item.status === 'paused') {
-        return h('span', { className: 'dpg-badge red' }, '🔴 已暂停')
+        return h('span', { className: 'dpg-badge red' }, tr("🔴 已暂停", "🔴 Paused"))
       }
       if (item.status === 'issue') {
-        return h('span', { className: 'dpg-badge red' }, item.issueKind === 'pending-deps' ? '🔴 等待依赖' : '🔴 启动异常')
+        return h('span', { className: 'dpg-badge red' }, item.issueKind === 'pending-deps' ? tr("🔴 等待依赖", "🔴 Waiting for dependencies") : tr("🔴 启动异常", "🔴 Startup failed"))
       }
       if (item.status === 'disabled') {
-        return h('span', { className: 'dpg-badge blue' }, '⚪ 主动停用')
+        return h('span', { className: 'dpg-badge blue' }, tr("⚪ 主动停用", "⚪ Disabled"))
       }
-      return h('span', { className: 'dpg-badge amber' }, '🟡 跨版放行')
+      return h('span', { className: 'dpg-badge amber' }, tr("🟡 跨版放行", "🟡 Compatibility override"))
     }
 
     // ===== 3. 详情页状态小卡（plugins.detail.section） =====
@@ -621,23 +809,23 @@ input::placeholder,textarea::placeholder{color:var(--sub);opacity:.87}
         ? 'amber'
         : 'green'
       const heading = item.status === 'paused'
-        ? '🔴 环境管理器状态：已暂停（保留配置，未卸载）'
+        ? tr("🔴 环境管理器状态：已暂停（保留配置，未卸载）", "🔴 Paused. Settings retained; still installed.")
         : item.status === 'issue'
         ? (item.issueKind === 'pending-deps'
-          ? '🔴 环境管理器状态：卡在「等待依赖」（未实际运行）'
-          : '🔴 环境管理器状态：启动异常（加载失败）')
+          ? tr("🔴 环境管理器状态：卡在「等待依赖」（未实际运行）", "🔴 Waiting for dependencies. Not running.")
+          : tr("🔴 环境管理器状态：启动异常（加载失败）", "🔴 Failed to load."))
         : item.status === 'disabled'
-        ? '⚪ 环境管理器状态：主动停用（保留配置，已做静态预检）'
+        ? tr("⚪ 环境管理器状态：主动停用（保留配置，已做静态预检）", "⚪ Disabled. Settings retained and prechecked.")
         : item.status === 'bridged'
-        ? '🟡 环境管理器状态：跨版放行中'
-        : '🟢 环境管理器状态：原生兼容'
+        ? tr("🟡 环境管理器状态：跨版放行中", "🟡 Compatibility override active")
+        : tr("🟢 环境管理器状态：原生兼容", "🟢 Compatible")
 
       const onPause = async () => {
         setBusy(true); setMsg('')
         try {
           await apiCall('POST', '/pause', { id: item.id })
           await refreshState()
-          setMsg('已暂停，重启 DSH 后生效。')
+          setMsg(tr("已暂停，重启 DSH 后生效。", "Paused. Restart DSH to apply."))
         } catch (e) { setMsg(e.message) } finally { setBusy(false) }
       }
 
@@ -648,9 +836,9 @@ input::placeholder,textarea::placeholder{color:var(--sub);opacity:.87}
           const next = await refreshState()
           const after = (next?.plugins || []).find(p => p.id === item.id)
           if (after?.status === 'paused') {
-            setMsg(`体检发现该插件暂不兼容，已自动隔离暂停以保护稳定：${after.reason}`)
+            setMsg(tr("体检发现该插件暂不兼容，已自动隔离暂停以保护稳定：{0}", "Incompatibility detected. Paused for stability: {0}", pluginReason(after)))
           } else {
-            setMsg('已重新体检并启用，重启 DSH 后生效。')
+            setMsg(tr("已重新体检并启用，重启 DSH 后生效。", "Rechecked and enabled. Restart DSH to apply."))
           }
         } catch (e) { setMsg(e.message) } finally { setBusy(false) }
       }
@@ -659,30 +847,30 @@ input::placeholder,textarea::placeholder{color:var(--sub);opacity:.87}
         try {
           const r = await apiCall('GET', `/brief?id=${encodeURIComponent(item.id)}`)
           await copyToClipboard(r.brief)
-          setMsg('已复制给 AI 的修复诊断简报到剪贴板。')
+          setMsg(tr("已复制给 AI 的修复诊断简报到剪贴板。", "Diagnostic report copied to the clipboard."))
         } catch (e) { setMsg(e.message) }
       }
 
       const onCrossUpdate = async () => {
         if (!item.availableUpdate?.latest) return
-        setBusy(true); setMsg(`正在跨版更新到 v${item.availableUpdate.latest}（已自动记录旧版以备回退）…`)
+        setBusy(true); setMsg(tr("正在跨版更新到 v{0}（已自动记录旧版以备回退）…", "Updating to v{0}. Previous version saved for rollback…", item.availableUpdate.latest))
         try {
           const r = await apiCall('POST', '/update-plugin', { id: item.id, version: item.availableUpdate.latest })
           cachedState = r.state
           notifyListeners()
-          setMsg(`已更新至 v${r.toVersion} 并自动续签通行证，点击右下角「立即重启」生效。`)
-        } catch (e) { setMsg(`更新失败：${e.message}`) } finally { setBusy(false) }
+          setMsg(tr("已更新至 v{0} 并自动续签通行证，点击右下角「立即重启」生效。", "Updated to v{0} and renewed the override. Select Restart now to apply.", r.toVersion))
+        } catch (e) { setMsg(tr("更新失败：{0}", "Update failed: {0}", e.message)) } finally { setBusy(false) }
       }
 
       const onRollback = async () => {
         if (!item.previousVersion) return
-        setBusy(true); setMsg(`正在回退到上一版本 v${item.previousVersion}…`)
+        setBusy(true); setMsg(tr("正在回退到上一版本 v{0}…", "Rolling back to v{0}…", item.previousVersion))
         try {
           const r = await apiCall('POST', '/update-plugin', { id: item.id, version: item.previousVersion, rollback: true })
           cachedState = r.state
           notifyListeners()
-          setMsg(`已回退至 v${r.toVersion}，点击右下角「立即重启」生效。`)
-        } catch (e) { setMsg(`回退失败：${e.message}`) } finally { setBusy(false) }
+          setMsg(tr("已回退至 v{0}，点击右下角「立即重启」生效。", "Restored v{0}. Select Restart now to apply.", r.toVersion))
+        } catch (e) { setMsg(tr("回退失败：{0}", "Rollback failed: {0}", e.message)) } finally { setBusy(false) }
       }
 
       const onDismissRollback = async () => {
@@ -690,7 +878,7 @@ input::placeholder,textarea::placeholder{color:var(--sub);opacity:.87}
         try {
           cachedState = await apiCall('POST', '/dismiss-rollback', { id: item.id })
           notifyListeners()
-          setMsg('已确认新版稳定，回退记录已清理。')
+          setMsg(tr("已确认新版稳定，回退记录已清理。", "New version confirmed. Rollback record cleared."))
         } catch (e) { setMsg(e.message) } finally { setBusy(false) }
       }
 
@@ -699,20 +887,20 @@ input::placeholder,textarea::placeholder{color:var(--sub);opacity:.87}
         extraBtns.push(
           h('button', { key: 'upd', className: 'dpg-btn primary sm', disabled: busy, onClick: onCrossUpdate },
             item.availableUpdate.blockedByOfficial
-              ? `⬆ 跨版更新到 v${item.availableUpdate.latest}`
-              : `⬆ 更新到 v${item.availableUpdate.latest}`
+              ? tr("⬆ 跨版更新到 v{0}", "⬆ Override and update to v{0}", item.availableUpdate.latest)
+              : tr("⬆ 更新到 v{0}", "⬆ Update to v{0}", item.availableUpdate.latest)
           )
         )
       }
       if (!scFailed && item.previousVersion) {
         extraBtns.push(
           h('span', { key: 'rb', className: 'dpg-split' },
-            h('button', { className: 'dpg-btn amber sm', disabled: busy, onClick: onRollback }, `↩ 回退到 v${item.previousVersion}`),
+            h('button', { className: 'dpg-btn amber sm', disabled: busy, onClick: onRollback }, tr("↩ 回退到 v{0}", "↩ Restore v{0}", item.previousVersion)),
             h('button', {
               className: 'dpg-btn amber sm',
               disabled: busy,
-              title: '确认不需要回退，移除此按钮并清理回退记录',
-              'aria-label': '清理回退记录',
+              title: tr("确认不需要回退，移除此按钮并清理回退记录", "Remove this button and clear the rollback record"),
+              'aria-label': tr("清理回退记录", "Clear rollback record"),
               onClick: onDismissRollback,
             }, '×')
           )
@@ -722,38 +910,38 @@ input::placeholder,textarea::placeholder{color:var(--sub);opacity:.87}
       return h('div', { className: `dpg-card ${cardCls}`, style: { marginTop: '14px' } },
         h('div', { className: 'dpg-row', style: { marginBottom: '6px' } },
           h('strong', null, heading),
-          h('span', { style: { fontSize: '11px', opacity: 0.75 } }, `声明：${item.declared}`)
+          h('span', { style: { fontSize: '11px', opacity: 0.75 } }, tr("声明：{0}", "Requires: {0}", message(item.declared)))
         ),
-        h('div', { style: { fontSize: '12.5px', marginBottom: '10px', opacity: 0.9 } }, item.reason),
+        h('div', { style: { fontSize: '12.5px', marginBottom: '10px', opacity: 0.9 } }, pluginReason(item)),
         item.availableUpdate
           ? h('div', { style: { fontSize: '12px', marginBottom: '10px', color: '#1d4ed8' } },
-              `检测到新版本 v${item.availableUpdate.latest}（新版声明：${item.availableUpdate.declared}${item.availableUpdate.blockedByOfficial ? '，官方更新器已拦截，可在此跨版更新并自动续签通行证' : ''}）。`
+              tr("检测到新版本 v{0}（新版声明：{1}{2}）。", "Version {0} available (requires {1}{2}).", item.availableUpdate.latest, message(item.availableUpdate.declared), item.availableUpdate.blockedByOfficial ? tr("，官方更新器已拦截，可在此跨版更新并自动续签通行证", ", blocked by the built-in updater; update here to renew the override") : '')
             )
           : null,
         h('div', { className: 'dpg-actions' },
           scFailed
-            ? h('span', { style: { fontSize: '12px', color: '#dc2626' } }, '环境管理器自检未通过，已锁定修改。')
+            ? h('span', { style: { fontSize: '12px', color: '#dc2626' } }, tr("环境管理器自检未通过，已锁定修改。", "Self-check failed. Changes are locked."))
             : item.status === 'paused' || item.status === 'disabled'
             ? [
                 ...extraBtns,
-                h('button', { key: 'res', className: 'dpg-btn primary sm', disabled: busy, onClick: onResume }, item.status === 'disabled' ? '▶ 启用并体检' : '↻ 重新体检并恢复'),
-                h('button', { key: 'ai', className: 'dpg-btn sm', onClick: onCopyBrief }, '📋 复制给 AI 的修复诊断'),
+                h('button', { key: 'res', className: 'dpg-btn primary sm', disabled: busy, onClick: onResume }, item.status === 'disabled' ? tr("▶ 启用并体检", "▶ Check and enable") : tr("↻ 重新体检并恢复", "↻ Recheck and restore")),
+                h('button', { key: 'ai', className: 'dpg-btn sm', onClick: onCopyBrief }, tr("📋 复制给 AI 的修复诊断", "📋 Copy diagnostics for AI")),
               ]
             : item.status === 'issue'
             ? [
                 ...extraBtns,
-                h('button', { key: 'pau', className: 'dpg-btn danger sm', disabled: busy, onClick: onPause }, '⏸ 暂停此插件'),
-                h('button', { key: 'ai', className: 'dpg-btn primary sm', onClick: onCopyBrief }, '📋 复制给 AI 的修复诊断'),
+                h('button', { key: 'pau', className: 'dpg-btn danger sm', disabled: busy, onClick: onPause }, tr("⏸ 暂停此插件", "⏸ Pause plugin")),
+                h('button', { key: 'ai', className: 'dpg-btn primary sm', onClick: onCopyBrief }, tr("📋 复制给 AI 的修复诊断", "📋 Copy diagnostics for AI")),
               ]
             : item.status === 'bridged'
             ? [
                 ...extraBtns,
-                h('button', { key: 'pau', className: 'dpg-btn danger sm', disabled: busy, onClick: onPause }, '⏸ 用着有小 bug，先暂停'),
-                h('button', { key: 'ai', className: 'dpg-btn sm', onClick: onCopyBrief }, '📋 复制诊断信息'),
+                h('button', { key: 'pau', className: 'dpg-btn danger sm', disabled: busy, onClick: onPause }, tr("⏸ 用着有小 bug，先暂停", "⏸ Pause for now")),
+                h('button', { key: 'ai', className: 'dpg-btn sm', onClick: onCopyBrief }, tr("📋 复制诊断信息", "📋 Copy diagnostics")),
               ]
             : extraBtns.length > 0
             ? extraBtns
-            : h('span', { style: { fontSize: '12px', opacity: 0.8 } }, '版本完全匹配，无需干预。')
+            : h('span', { style: { fontSize: '12px', opacity: 0.8 } }, tr("版本完全匹配，无需干预。", "Versions match. No action needed."))
         ),
         msg ? h('div', { style: { marginTop: '8px', fontSize: '12px', fontWeight: 600 } }, msg) : null
       )
@@ -761,6 +949,7 @@ input::placeholder,textarea::placeholder{color:var(--sub);opacity:.87}
 
     // ===== 4. 「插件」页顶部「环境管理」总览标签页（plugins.tab） =====
 const paths={
+language:'M2 5.5h12M8 2.5v3M12 5.5c-.9 5.4-4.6 9.7-10 12M4 9c1.3 2.7 3.7 5 6.9 6.5M12.5 21.5l4.7-12 4.8 12M14.1 17.5h6.3',
 right:'M9 5l7 7-7 7',down:'M5 9l7 7 7-7',back:'M15 5l-7 7 7 7',close:'M6 6l12 12M6 18L18 6',
 chip:'M7 4h10q3 0 3 3v10q0 3-3 3H7q-3 0-3-3V7q0-3 3-3ZM9 9h6v6H9zM9 1v3m6-3v3M9 20v3m6-3v3M1 9h3m-3 6h3m16-6h3m-3 6h3',
 gear:'M4 7h4m4 0h8M4 17h9m4 0h3M12 7a2 2 0 1 1 -4 0 2 2 0 1 1 4 0ZM17 17a2 2 0 1 1 -4 0 2 2 0 1 1 4 0Z',
@@ -818,7 +1007,7 @@ const cloudArt=`<svg class="cloudart" viewBox="0 0 212 175" aria-hidden="true"><
       useEffect(()=>{const d=ref.current;d.showModal();return ()=>d.close()},[])
       useEffect(()=>{body.current.scrollTop=0},[title])
       return h('dialog',{ref,'aria-label':title,onCancel:e=>{e.preventDefault();close()},onClick:e=>{if(e.target===ref.current)close()}},
-        h('div',{className:'flex sheetTop spread'},h('h2',null,title),h('button',{className:'icon','aria-label':'关闭侧栏',onClick:close},glyph('close'))),
+        h('div',{className:'flex sheetTop spread'},h('h2',null,title),h('button',{className:'icon','aria-label':tr("关闭侧栏", "Close panel"),onClick:close},glyph('close'))),
         toast,h('div',{className:'sheetBody',ref:body},children))
     }
     function GuardOverviewTab({ openPackage }) {
@@ -905,7 +1094,7 @@ const cloudArt=`<svg class="cloudart" viewBox="0 0 212 175" aria-hidden="true"><
               setDeviceFlow(null)
               setPanel(null)
               await refreshState()
-              setNotice(`浏览器授权成功！已绑定私有仓库 ${r.github.repo}${r.repoCreated ? '（已自动创建）' : ''}。`)
+              setNotice(tr("浏览器授权成功！已绑定私有仓库 {0}{1}。", "Authorized. Connected to private repository {0}{1}.", r.github.repo, r.repoCreated ? tr("（已自动创建）", " (created automatically)") : ''))
               return
             }
             if (r.interval) intervalMs = Math.max(intervalMs, r.interval * 1000)
@@ -967,12 +1156,12 @@ const cloudArt=`<svg class="cloudart" viewBox="0 0 212 175" aria-hidden="true"><
           if (st.appliedThisRun === false) {
             const n = st.pendingFixes || 0
             setNotice(n > 0
-              ? `体检完成（只读，未改动任何配置）：发现 ${n} 项可应用的修复，点击「应用修复」写入 compatibility.json / package.json。`
-              : '体检完成（只读，未改动任何配置）：当前没有待应用的修复。')
+              ? tr("体检完成（只读，未改动任何配置）：发现 {0} 项可应用的修复，点击「应用修复」写入 compatibility.json / package.json。", "Read-only check complete. {0} fixes available. Select Apply fixes to write compatibility.json / package.json.", n)
+              : tr("体检完成（只读，未改动任何配置）：当前没有待应用的修复。", "Read-only check complete. No fixes needed."))
           } else {
-            setNotice('体检完成，已按当前 DSH 版本刷新状态。')
+            setNotice(tr("体检完成，已按当前 DSH 版本刷新状态。", "Check complete. Status refreshed for this version of DSH."))
           }
-        } catch (e) { setNotice(`体检失败：${e.message}`) } finally { setBusy(false) }
+        } catch (e) { setNotice(tr("体检失败：{0}", "Check failed: {0}", e.message)) } finally { setBusy(false) }
       }, [])
 
       // 明确由用户点击后才写入官方配置（compatibility.json / package.json，写前自动备份 .bak-plugin-guard）
@@ -983,13 +1172,13 @@ const cloudArt=`<svg class="cloudart" viewBox="0 0 212 175" aria-hidden="true"><
           notifyListeners()
           const st = cachedState || {}
           setNotice(st.pendingRestart
-            ? '已应用修复并写入配置（写入前已备份 .bak-plugin-guard），请点击「⚡ 立即重启生效」。'
-            : '已应用修复：当前没有需要重启才能生效的变更。')
-        } catch (e) { setNotice(`应用修复失败：${e.message}`) } finally { setBusy(false) }
+            ? tr("已应用修复并写入配置（写入前已备份 .bak-plugin-guard），请点击「⚡ 立即重启生效」。", "Fixes applied. Original settings saved to .bak-plugin-guard. Select Restart now.")
+            : tr("已应用修复：当前没有需要重启才能生效的变更。", "Fixes applied. No restart needed."))
+        } catch (e) { setNotice(tr("应用修复失败：{0}", "Could not apply fixes: {0}", e.message)) } finally { setBusy(false) }
       }, [])
 
       if (!state) {
-        return h('div', { className: 'dpg-wrap' }, '正在读取环境管理器状态…')
+        return h('div', { className: 'dpg-wrap' }, tr("正在读取环境管理器状态…", "Loading Environment Manager…"))
       }
 
       const plugins = state.plugins || []
@@ -1006,8 +1195,18 @@ const cloudArt=`<svg class="cloudart" viewBox="0 0 212 175" aria-hidden="true"><
         native: plugins.filter(p => p.status === 'native').length,
       }
       const rank = s => (s === 'issue' ? 0 : s === 'paused' ? 1 : s === 'bridged' ? 2 : s === 'native' ? 3 : 4)
+      const aliases = {
+        __proto__: null,
+        'dsh-mnemon': ["记忆系统", "Memory"],
+        '@next-ai-drawio/dsh': ["Draw.io 画图", "Draw.io"],
+        '@zhangfengshun/dsh-remote-ssh': ["远程 SSH", "Remote SSH"],
+        'cc-safety-net': ["命令安全保护", "Command protection"],
+        '@changfenhuang/dsh-genui': ["生成式界面", "Generative UI"],
+        'dsh-free-search': ["免费搜索", "Free Search"],
+      }
+      const names = p => (language === 'en' ? p.enTitle || aliases[p.id]?.[1] : aliases[p.id]?.[0]) || localizedTitle(p)
       const rows = plugins
-        .filter(p=>[p.id,...(p.displayNames||[])].join(' ').toLowerCase().includes(query.trim().toLowerCase()))
+        .filter(p=>[p.id,names(p),...(aliases[p.id]||[]),...(p.displayNames||[])].join(' ').toLowerCase().includes(query.trim().toLowerCase()))
         .filter(p => (filter==='update'&&p.availableUpdate?.latest) || filter === 'all' || (filter === 'red' ? (p.status === 'paused' || p.status === 'issue') : p.status === filter))
         .slice()
         .sort((a, b) => rank(a.status) - rank(b.status) || a.id.localeCompare(b.id))
@@ -1017,7 +1216,7 @@ const cloudArt=`<svg class="cloudart" viewBox="0 0 212 175" aria-hidden="true"><
         try {
           await apiCall('POST', '/pause', { id })
           await refreshState()
-          setNotice(`已暂停 ${id}，点击「立即重启」生效。`)
+          setNotice(tr("已暂停 {0}，点击「立即重启」生效。", "Paused {0}. Select Restart now to apply.", id))
         } catch (e) { setNotice(e.message) } finally { setBusy(false) }
       }
 
@@ -1028,9 +1227,9 @@ const cloudArt=`<svg class="cloudart" viewBox="0 0 212 175" aria-hidden="true"><
           const next = await refreshState()
           const after = (next?.plugins || []).find(p => p.id === id)
           if (after?.status === 'paused') {
-            setNotice(`体检发现 ${id} 暂不兼容，已自动隔离暂停以保护稳定：${after.reason}`)
+            setNotice(tr("体检发现 {0} 暂不兼容，已自动隔离暂停以保护稳定：{1}", "{0} is incompatible. Paused for stability: {1}", id, pluginReason(after)))
           } else {
-            setNotice(`已重新体检并启用 ${id}，点击「立即重启」生效。`)
+            setNotice(tr("已重新体检并启用 {0}，点击「立即重启」生效。", "Rechecked and enabled {0}. Select Restart now to apply.", id))
           }
         } catch (e) { setNotice(e.message) } finally { setBusy(false) }
       }
@@ -1052,12 +1251,12 @@ const cloudArt=`<svg class="cloudart" viewBox="0 0 212 175" aria-hidden="true"><
             // 刚开启自动修复：立即按新设置体检一次
             cachedState = await apiCall('POST', '/recheck', {})
             notifyListeners()
-            setNotice('已开启「启动时自动应用修复」：启动体检与重新体检会自动写入 compatibility.json / package.json（写前备份 .bak-plugin-guard）。')
+            setNotice(tr("已开启「启动时自动应用修复」：启动体检与重新体检会自动写入 compatibility.json / package.json（写前备份 .bak-plugin-guard）。", "Auto-fix enabled. Checks will back up to .bak-plugin-guard before writing compatibility.json / package.json."))
           } else {
             await refreshState()
-            setNotice('已切换为「只读体检」：启动时只检测、不改写任何 DSH 配置；需要修复时请点击「✅ 应用修复」。')
+            setNotice(tr("已切换为「只读体检」：启动时只检测、不改写任何 DSH 配置；需要修复时请点击「✅ 应用修复」。", "Read-only checks enabled. Select Apply fixes to make changes."))
           }
-        } catch (e) { setNotice(`保存设置失败：${e.message}`) } finally { setBusy(false) }
+        } catch (e) { setNotice(tr("保存设置失败：{0}", "Could not save settings: {0}", e.message)) } finally { setBusy(false) }
       }
 
       const handleRestart = async () => {
@@ -1065,7 +1264,7 @@ const cloudArt=`<svg class="cloudart" viewBox="0 0 212 175" aria-hidden="true"><
         try {
           const r = await apiCall('POST', '/restart')
           if (!r.scheduled && r.message) setNotice(r.message)
-          else setNotice('正在重启 DeepSeek Harness…')
+          else setNotice(tr("正在重启 DeepSeek Harness…", "Restarting DeepSeek Harness…"))
         } catch (e) { setNotice(e.message) } finally { setBusy(false) }
       }
 
@@ -1076,7 +1275,7 @@ const cloudArt=`<svg class="cloudart" viewBox="0 0 212 175" aria-hidden="true"><
           setGhToken('')
           setPanel(null)
           await refreshState()
-          setNotice(`已连接 GitHub (${r.github.repo})${r.repoCreated ? '，并自动创建了私有仓库' : ''}！`)
+          setNotice(tr("已连接 GitHub ({0}){1}！", "Connected to GitHub ({0}){1}.", r.github.repo, r.repoCreated ? tr("，并自动创建了私有仓库", " and created a private repository") : ''))
         } catch (e) { setNotice(e.message) } finally { setBusy(false) }
       }
 
@@ -1097,8 +1296,8 @@ const cloudArt=`<svg class="cloudart" viewBox="0 0 212 175" aria-hidden="true"><
         await handleOpenGithubUrl(deviceFlow.verificationUri)
         setNotice(
           copiedOk
-            ? `已复制授权码 ${deviceFlow.userCode} 并打开浏览器：在 GitHub 网页输入框直接按 Ctrl+V（Mac 按 ⌘+V）粘贴，点 Continue → Authorize 即可，这边会自动完成绑定。`
-            : `已打开 GitHub 授权页，请手动输入 8 位授权码：${deviceFlow.userCode}`
+            ? tr("已复制授权码 {0} 并打开浏览器：在 GitHub 网页输入框直接按 Ctrl+V（Mac 按 ⌘+V）粘贴，点 Continue → Authorize 即可，这边会自动完成绑定。", "Code {0} copied. Paste in GitHub with Ctrl+V (⌘+V on Mac), then choose Continue → Authorize. Connection completes automatically.", deviceFlow.userCode)
+            : tr("已打开 GitHub 授权页，请手动输入 8 位授权码：{0}", "Enter this code on the GitHub page: {0}", deviceFlow.userCode)
         )
       }
 
@@ -1114,9 +1313,9 @@ const cloudArt=`<svg class="cloudart" viewBox="0 0 212 175" aria-hidden="true"><
             setDeviceFlow(null)
             setPanel(null)
             await refreshState()
-            setNotice(`授权成功！已连接私有库 ${r.github.repo}。`)
+            setNotice(tr("授权成功！已连接私有库 {0}。", "Authorized. Connected to private repository {0}.", r.github.repo))
           } else {
-            setNotice('尚未在浏览器点击确认，请先在 GitHub 页面粘贴授权码并同意（插件也会每 5 秒自动检测）。')
+            setNotice(tr("尚未在浏览器点击确认，请先在 GitHub 页面粘贴授权码并同意（插件也会每 5 秒自动检测）。", "Paste your code and confirm on GitHub. Authorization is checked every 5 seconds."))
           }
         } catch (e) { setNotice(e.message) } finally { setBusy(false) }
       }
@@ -1134,7 +1333,7 @@ const cloudArt=`<svg class="cloudart" viewBox="0 0 212 175" aria-hidden="true"><
         try {
           const r = await apiCall('POST', '/github/push')
           await refreshState()
-          setNotice(`已将 plugins.md 推送到私有仓库 ${r.repo}！`)
+          setNotice(tr("已将 plugins.md 推送到私有仓库 {0}！", "Pushed plugins.md to {0}.", r.repo))
         } catch (e) { setNotice(e.message) } finally { setBusy(false) }
       }
 
@@ -1146,8 +1345,8 @@ const cloudArt=`<svg class="cloudart" viewBox="0 0 212 175" aria-hidden="true"><
           setPanel('pluginsMd')
           setNotice(
             r.missing.length > 0
-              ? `已从私有仓库 ${r.repo} 拉取清单：共 ${r.totalCount} 个插件，本机缺失 ${r.missing.length} 个，可点击下方按钮一键安装最新版！`
-              : `已从私有仓库 ${r.repo} 拉取清单：云端 ${r.totalCount} 个插件在本机均已安装。`
+              ? tr("已从私有仓库 {0} 拉取清单：共 {1} 个插件，本机缺失 {2} 个，可点击下方按钮一键安装最新版！", "Fetched {1} plugins from {0}. Install the latest versions of the {2} missing plugins below.", r.repo, r.totalCount, r.missing.length)
+              : tr("已从私有仓库 {0} 拉取清单：云端 {1} 个插件在本机均已安装。", "All {1} plugins from {0} are installed.", r.repo, r.totalCount)
           )
         } catch (e) { setNotice(e.message) } finally { setBusy(false) }
       }
@@ -1159,7 +1358,7 @@ const cloudArt=`<svg class="cloudart" viewBox="0 0 212 175" aria-hidden="true"><
         try {
           const job = await apiCall('POST', '/github/restore', { items: list })
           setRestoreJob(job)
-          setNotice(`已开始批量恢复安装 ${job.total} 个插件（自动拉取最新版本并体检放行）…`)
+          setNotice(tr("已开始批量恢复安装 {0} 个插件（自动拉取最新版本并体检放行）…", "Installing the latest versions of {0} plugins and checking compatibility…", job.total))
         } catch (e) { setNotice(e.message) } finally { setBusy(false) }
       }
 
@@ -1176,25 +1375,25 @@ const cloudArt=`<svg class="cloudart" viewBox="0 0 212 175" aria-hidden="true"><
           a.click()
           a.remove()
           setTimeout(() => URL.revokeObjectURL(url), 1000)
-          setNotice(`已导出 ${a.download}`)
-        } catch (e) { setNotice(`导出失败：${e.message}`) } finally { setBusy(false) }
+          setNotice(tr("已导出 {0}", "Exported {0}", a.download))
+        } catch (e) { setNotice(tr("导出失败：{0}", "Export failed: {0}", e.message)) } finally { setBusy(false) }
       }
 
       const runImportPreview = async (content, filename = '') => {
         if (!String(content || '').trim()) {
-          setNotice('请先选择本地清单文件或粘贴插件清单内容。')
+          setNotice(tr("请先选择本地清单文件或粘贴插件清单内容。", "Choose a file or paste a plugin list first."))
           return
         }
         setBusy(true); setNotice('')
         try {
           const r = await apiCall('POST', '/import/preview', { content, filename })
           setImportPreview(r)
-          const fmtLabel = r.format === 'json' ? 'JSON' : r.format === 'markdown' ? 'Markdown' : '纯文本'
-          const warnPart = r.invalidLines?.length ? `，另有 ${r.invalidLines.length} 行未能识别（已标出）` : ''
-          setNotice(`解析完成（${fmtLabel}）：共识别 ${r.totalCount} 个插件，本机已装 ${r.alreadyInstalled.length} 个，缺失 ${r.missing.length} 个${warnPart}。`)
+          const fmtLabel = r.format === 'json' ? 'JSON' : r.format === 'markdown' ? 'Markdown' : tr("纯文本", "Plain text")
+          const warnPart = r.invalidLines?.length ? tr("，另有 {0} 行未能识别（已标出）", ", {0} unrecognized lines highlighted", r.invalidLines.length) : ''
+          setNotice(tr("解析完成（{0}）：共识别 {1} 个插件，本机已装 {2} 个，缺失 {3} 个{4}。", "{0}: {1} plugins, {2} installed, {3} missing{4}.", fmtLabel, r.totalCount, r.alreadyInstalled.length, r.missing.length, warnPart))
         } catch (e) {
           setImportPreview(null)
-          setNotice(`解析失败：${e.message}`)
+          setNotice(tr("解析失败：{0}", "Could not parse list: {0}", e.message))
         } finally {
           setBusy(false)
         }
@@ -1209,7 +1408,7 @@ const cloudArt=`<svg class="cloudart" viewBox="0 0 212 175" aria-hidden="true"><
           setImportText(text)
           await runImportPreview(text, file.name)
         } catch (e) {
-          setNotice(`读取文件失败：${e.message}`)
+          setNotice(tr("读取文件失败：{0}", "Could not read file: {0}", e.message))
         } finally {
           if (ev.target) ev.target.value = ''
         }
@@ -1227,31 +1426,31 @@ const cloudArt=`<svg class="cloudart" viewBox="0 0 212 175" aria-hidden="true"><
       }
 
       const handleCheckUpdates = async () => {
-        setBusy(true); setNotice('正在向 npm 查询全部第三方插件的最新版本…')
+        setBusy(true); setNotice(tr("正在向 npm 查询全部第三方插件的最新版本…", "Checking third-party plugin versions on npm…"))
         try {
           const r = await apiCall('POST', '/check-updates')
           cachedState = r.state
           notifyListeners()
           if (r.totalUpdates === 0) {
-            setNotice(`检查完成（共核对 ${r.checkedCount} 个 npm 插件）：当前全部已是最新版本。`)
+            setNotice(tr("检查完成（共核对 {0} 个 npm 插件）：当前全部已是最新版本。", "All {0} npm plugins are up to date.", r.checkedCount))
           } else {
-            setNotice(`发现 ${r.totalUpdates} 个可更新插件（其中 ${r.crossBlockedCount} 个新版声明仍旧、被官方更新器拦住），可直接跨版一键更新（自动续签通行证且支持一键回退）。`)
+            setNotice(tr("发现 {0} 个可更新插件（其中 {1} 个新版声明仍旧、被官方更新器拦住），可直接跨版一键更新（自动续签通行证且支持一键回退）。", "{0} updates available. {1} are blocked by outdated requirements. Override updates support automatic renewal and rollback.", r.totalUpdates, r.crossBlockedCount))
           }
-        } catch (e) { setNotice(`检查更新失败：${e.message}`) } finally { setBusy(false) }
+        } catch (e) { setNotice(tr("检查更新失败：{0}", "Update check failed: {0}", e.message)) } finally { setBusy(false) }
       }
 
       const handleUpdateOne = async (id, version, rollback = false) => {
-        setBusy(true); setNotice(rollback ? `正在将 ${id} 回退到 v${version}…` : `正在跨版更新 ${id} 到 v${version}（自动体检并续签通行证）…`)
+        setBusy(true); setNotice(rollback ? tr("正在将 {0} 回退到 v{1}…", "Rolling back {0} to v{1}…", id, version) : tr("正在跨版更新 {0} 到 v{1}（自动体检并续签通行证）…", "Updating {0} to v{1} and renewing compatibility…", id, version))
         try {
           const r = await apiCall('POST', '/update-plugin', { id, version, rollback })
           cachedState = r.state
           notifyListeners()
           setNotice(
             rollback
-              ? `已将 ${id} 回退到 v${r.toVersion}，请点击「立即重启」生效。`
-              : `已将 ${id} 更新至 v${r.toVersion}（原 v${r.fromVersion || '?'} 可随时一键回退），并已完成体检续签。请点击「立即重启」生效。`
+              ? tr("已将 {0} 回退到 v{1}，请点击「立即重启」生效。", "Restored {0} v{1}. Select Restart now to apply.", id, r.toVersion)
+              : tr("已将 {0} 更新至 v{1}（原 v{2} 可随时一键回退），并已完成体检续签。请点击「立即重启」生效。", "Updated {0} to v{1} and rechecked compatibility. Rollback to v{2} is available. Select Restart now.", id, r.toVersion, r.fromVersion || '?')
           )
-        } catch (e) { setNotice(`${rollback ? '回退' : '更新'}失败：${e.message}`) } finally { setBusy(false) }
+        } catch (e) { setNotice(tr("{0}失败：{1}", "{0} failed: {1}", rollback ? tr("回退", "Rollback") : tr("更新", "Update"), e.message)) } finally { setBusy(false) }
       }
 
       const handleDismissRollback = async id => {
@@ -1259,7 +1458,7 @@ const cloudArt=`<svg class="cloudart" viewBox="0 0 212 175" aria-hidden="true"><
         try {
           cachedState = await apiCall('POST', '/dismiss-rollback', { id })
           notifyListeners()
-          setNotice(`已清理 ${id} 的回退记录。`)
+          setNotice(tr("已清理 {0} 的回退记录。", "Cleared rollback record for {0}.", id))
         } catch (e) { setNotice(e.message) } finally { setBusy(false) }
       }
 
@@ -1273,7 +1472,7 @@ const cloudArt=`<svg class="cloudart" viewBox="0 0 212 175" aria-hidden="true"><
           const items = updatablePlugins.map(p => ({ id: p.id, version: p.availableUpdate.latest }))
           const job = await apiCall('POST', '/update-all-cross', { items })
           setRestoreJob(job)
-          setNotice(`已开始批量跨版更新 ${job.total} 个插件（自动记录旧版以备回退）…`)
+          setNotice(tr("已开始批量跨版更新 {0} 个插件（自动记录旧版以备回退）…", "Updating {0} plugins with overrides. Previous versions saved for rollback…", job.total))
         } catch (e) { setNotice(e.message) } finally { setBusy(false) }
       }
 
@@ -1304,7 +1503,7 @@ const cloudArt=`<svg class="cloudart" viewBox="0 0 212 175" aria-hidden="true"><
             const r = await apiCall('POST', '/snapshot/push-preview', {})
             setPushPreview(r)
             setConfirmDeletes({})
-          } catch (e) { setNotice(`生成推送预览失败：${e.message}`) } finally { setBusy(false) }
+          } catch (e) { setNotice(tr("生成推送预览失败：{0}", "Could not preview upload: {0}", e.message)) } finally { setBusy(false) }
         } else if (target === 'pull') {
           setBusy(true)
           try {
@@ -1355,19 +1554,19 @@ const cloudArt=`<svg class="cloudart" viewBox="0 0 212 175" aria-hidden="true"><
             if (m.enabledByDefault && m.suggestedPath) initMap[m.id] = m.suggestedPath
           }
           setCustomPathMap(initMap)
-        } catch (e) { setNotice(`切换历史存档失败：${e.message}`) } finally { setBusy(false) }
+        } catch (e) { setNotice(tr("切换历史存档失败：{0}", "Could not switch snapshot: {0}", e.message)) } finally { setBusy(false) }
       }
 
       const handleRollbackLastRestore = async backupId => {
         setBusy(true); setNotice('')
         try {
           const plan=await apiCall('POST','/snapshot/rollback-last',{backupId,preview:true})
-          const lines=[...plan.targets.map(t=>t.action+' · '+t.dest),...plan.installed.map(n=>'移除插件 · '+n),...plan.replaced.map(n=>'换回 · '+n.spec)]
-          if(!window.confirm(['先保存现有文件，然后还原以下项目。安装版本需另行核对。',...plan.failures,...lines].join('\n')))return
+          const lines=[...plan.targets.map(t=>t.action+' · '+t.dest),...plan.installed.map(n=>tr("移除插件 · ", "Remove plugin · ")+n),...plan.replaced.map(n=>tr("换回 · ", "Restore · ")+n.spec)]
+          if(!window.confirm([tr("先保存现有文件，然后还原以下项目。安装版本需另行核对。", "Save current files first, then restore these items. Check installed versions separately."),...plan.failures,...lines].join('\n')))return
           const r = await apiCall('POST', '/snapshot/rollback-last', { backupId,stamp:plan.stamp })
           await refreshState()
-          setNotice(`已撤销上次恢复（备份 ${r.backupId}，还原 ${r.restoredCount} 项文件），请点击「立即重启生效」。`)
-        } catch (e) { setNotice(`撤销恢复失败：${e.message}`) } finally { setBusy(false) }
+          setNotice(tr("已撤销上次恢复（备份 {0}，还原 {1} 项文件），请点击「立即重启生效」。", "Last restore undone (backup {0}, {1} files). Select Restart now.", r.backupId, r.restoredCount))
+        } catch (e) { setNotice(tr("撤销恢复失败：{0}", "Could not undo restore: {0}", e.message)) } finally { setBusy(false) }
       }
 
       const handleSaveSnapConfig = async nextCfg => {
@@ -1375,16 +1574,16 @@ const cloudArt=`<svg class="cloudart" viewBox="0 0 212 175" aria-hidden="true"><
         try {
           await apiCall('POST', '/snapshot/config', nextCfg)
           await refreshState()
-        } catch (e) { setNotice(`保存备份范围失败：${e.message}`) } finally { setBusy(false) }
+        } catch (e) { setNotice(tr("保存备份范围失败：{0}", "Could not save backup scope: {0}", e.message)) } finally { setBusy(false) }
       }
 
       const handlePreviewNewDir = async (overridePath = null) => {
         const targetPath = String(overridePath !== null ? overridePath : newRulePath).trim()
-        if (!targetPath) return setNotice('请先填写或选择本机文件夹路径')
+        if (!targetPath) return setNotice(tr("请先填写或选择本机文件夹路径", "Enter or select a local folder first"))
         setBusy(true); setNotice('')
         try {
           const payload = {
-            name: newRuleName.trim() || targetPath.split(/[\\/]/).filter(Boolean).pop() || '自定义目录',
+            name: newRuleName.trim() || targetPath.split(/[\\/]/).filter(Boolean).pop() || tr("自定义目录", "Custom folder"),
             rootPath: targetPath,
             mode: newRuleMode,
             includeExts: newRuleMode === 'custom' ? newRuleInclude.split(/[,，\s]+/).filter(Boolean) : [],
@@ -1393,7 +1592,7 @@ const cloudArt=`<svg class="cloudart" viewBox="0 0 212 175" aria-hidden="true"><
           const r = await apiCall('POST', '/snapshot/preview-dir', payload)
           setDirPreview(r)
           if (!r.ok && r.error) setNotice(r.error)
-        } catch (e) { setNotice(`扫描目录失败：${e.message}`) } finally { setBusy(false) }
+        } catch (e) { setNotice(tr("扫描目录失败：{0}", "Could not scan folder: {0}", e.message)) } finally { setBusy(false) }
       }
 
       const handlePickNewRuleDir = async () => {
@@ -1401,7 +1600,7 @@ const cloudArt=`<svg class="cloudart" viewBox="0 0 212 175" aria-hidden="true"><
         try {
           const r = await apiCall('POST', '/snapshot/pick-directory', {
             initialPath: newRulePath.trim(),
-            title: '选择要加入快照备份的本地文件夹',
+            title: tr("选择要加入快照备份的本地文件夹", "Choose a local folder to back up"),
           })
           if (r && !r.cancelled && r.path) {
             setNewRulePath(r.path)
@@ -1413,7 +1612,7 @@ const cloudArt=`<svg class="cloudart" viewBox="0 0 212 175" aria-hidden="true"><
             await handlePreviewNewDir(r.path)
           }
         } catch (e) {
-          setNotice(`打开文件夹选择框失败：${e.message}`)
+          setNotice(tr("打开文件夹选择框失败：{0}", "Could not open folder picker: {0}", e.message))
         } finally {
           setBusy(false)
         }
@@ -1424,22 +1623,22 @@ const cloudArt=`<svg class="cloudart" viewBox="0 0 212 175" aria-hidden="true"><
         try {
           const r = await apiCall('POST', '/snapshot/pick-directory', {
             initialPath: currentPath || '',
-            title: '选择恢复到本机的目标文件夹',
+            title: tr("选择恢复到本机的目标文件夹", "Choose a local destination folder"),
           })
           if (r && !r.cancelled && r.path) {
             setCustomPathMap(prev => ({ ...prev, [ruleId]: r.path }))
           }
         } catch (e) {
-          setNotice(`打开文件夹选择框失败：${e.message}`)
+          setNotice(tr("打开文件夹选择框失败：{0}", "Could not open folder picker: {0}", e.message))
         } finally {
           setBusy(false)
         }
       }
 
       const handleAddCustomRule = async () => {
-        if (!newRulePath.trim()) return setNotice('请先填写本机目录或文件路径')
+        if (!newRulePath.trim()) return setNotice(tr("请先填写本机目录或文件路径", "Enter a local file or folder path first"))
         const nextRule = {
-          name: newRuleName.trim() || newRulePath.trim().split(/[\\/]/).filter(Boolean).pop() || '自定义目录',
+          name: newRuleName.trim() || newRulePath.trim().split(/[\\/]/).filter(Boolean).pop() || tr("自定义目录", "Custom folder"),
           rootPath: newRulePath.trim(),
           mode: newRuleMode,
           optionalOnNewMachine: Boolean(newRuleOptional),
@@ -1455,9 +1654,9 @@ const cloudArt=`<svg class="cloudart" viewBox="0 0 212 175" aria-hidden="true"><
           await apiCall('POST', '/snapshot/config', nextCfg)
           await refreshState()
           setNewRuleName(''); setNewRulePath(''); setNewRuleOptional(false); setDirPreview(null); setShowAddRule(false)
-          setNotice(`已添加自定义目录「${nextRule.name}」，推送时会自动纳入快照。`)
+          setNotice(tr("已添加自定义目录「{0}」，推送时会自动纳入快照。", "Added “{0}” to future backups.", nextRule.name))
         } catch (e) {
-          setNotice(`保存目录失败：${e.message}`)
+          setNotice(tr("保存目录失败：{0}", "Could not save folder: {0}", e.message))
         } finally { setBusy(false) }
       }
 
@@ -1475,13 +1674,13 @@ const cloudArt=`<svg class="cloudart" viewBox="0 0 212 175" aria-hidden="true"><
           extraPaths: (snapCfg.extraPaths || []).filter(r => r.id !== id),
         }
         await handleSaveSnapConfig(nextCfg)
-        setNotice('已将该目录移出备份范围（不删除本地文件）。')
+        setNotice(tr("已将该目录移出备份范围（不删除本地文件）。", "Folder excluded from backups. Local files are unchanged."))
       }
 
       const handleSnapshotPush = async () => {
         setBusy(true); setNotice('')
         try {
-          if(pushPreview.revision&&!window.confirm('基于旧版创建新版本，保留所有历史。已核对与云端最新内容的差异？'))return
+          if(pushPreview.revision&&!window.confirm(tr("基于旧版创建新版本，保留所有历史。已核对与云端最新内容的差异？", "Create a new snapshot from an older one and keep all history. Have you reviewed differences from the latest cloud copy?")))return
           const deletes = Object.entries(confirmDeletes).filter(([, v]) => v).map(([k]) => k)
           const recreatePaths=(pushPreview.cloudDeleted||[]).filter(p=>confirmDeletes['restore:'+p])
           const r = await apiCall('POST', '/snapshot/push', { confirmRevision:pushPreview.revision?.sha,message: pushNote, stamp: pushPreview?.stamp, confirmDeletes: deletes.filter(k=>!k.startsWith('restore:')),recreatePaths })
@@ -1490,15 +1689,15 @@ const cloudArt=`<svg class="cloudart" viewBox="0 0 212 175" aria-hidden="true"><
           setConfirmDeletes({})
           setSnapDrawer(null)
           await refreshState()
-          setNotice(`推送成功！已生成单个原子存档 #${r.shortSha}（上传 ${r.uploadedCount} 个变化文件，复用 ${r.reusedCount} 个${r.deletedCount ? `，云端删除 ${r.deletedCount} 个` : ''}，已核对备份位置）。`)
-        } catch (e) { setNotice(`推送失败：${e.message}`) } finally { setBusy(false) }
+          setNotice(tr("推送成功！已生成单个原子存档 #{0}（上传 {1} 个变化文件，复用 {2} 个{3}，已核对备份位置）。", "Snapshot #{0} uploaded and verified. {1} changed, {2} reused{3}.", r.shortSha, r.uploadedCount, r.reusedCount, r.deletedCount ? tr("，云端删除 {0} 个", ", {0} removed from cloud", r.deletedCount) : ''))
+        } catch (e) { setNotice(tr("推送失败：{0}", "Upload failed: {0}", e.message)) } finally { setBusy(false) }
       }
 
       const handleSnapshotRestore = async () => {
         for (const [dirId, dirPath] of Object.entries(customPathMap || {})) {
           if (!String(dirPath || '').trim()) {
             const meta = (pullPreview?.customMappings || []).find(m => m.id === dirId)
-            setNotice(`请先为已勾选的目录「${meta?.name || dirId}」填写或选择本机目标文件夹路径（或取消勾选跳过）。`)
+            setNotice(tr("请先为已勾选的目录「{0}」填写或选择本机目标文件夹路径（或取消勾选跳过）。", "Choose a local destination for “{0}” or deselect it to skip.", meta?.name || dirId))
             return
           }
         }
@@ -1526,27 +1725,27 @@ const cloudArt=`<svg class="cloudart" viewBox="0 0 212 175" aria-hidden="true"><
           for(const m of pullPreview.customMappings||[]){
             if(!customPathMap[m.id] || (onlyDirectoryId && onlyDirectoryId!==m.id))continue
             if(!Object.keys(explicitResolutions).some(k=>k.startsWith('snapshot/custom/'+m.id+'/')&&explicitResolutions[k]==='remote')){
-              setNotice('已经选择「'+m.name+'」的目录，请同时选择需要恢复的文件，或取消目录。')
+              setNotice(tr("已经选择「", "Folder “")+m.name+tr("」的目录，请同时选择需要恢复的文件，或取消目录。", "” is selected. Select files to restore or deselect the folder."))
               return
             }
           }
           const review=await apiCall('POST','/snapshot/review-targets',params)
           const changes=review.targets.filter(t=>t.action!=='add')
           const versionLines=(review.versions||[]).filter(v=>params.versionChoices[v.name]==='strict')
-            .map(v=>'严格替换 '+v.name+'：'+v.local+' → '+v.cloud)
-          const lines=review.targets.map(t=>(t.action==='delete'?'删除 ':t.action==='add'?'新增 ':'覆盖 ')+t.path)
-          const msg=['写入前复核：共 '+review.targets.length+' 项；替换或删除 '+changes.length+' 项。',
-            ...(review.links||[]).map(l=>"连接本机插件 "+l.name+" · "+l.localRoot),...versionLines,...(review.warnings||[]),...lines,...review.skippedUnsafe.map(i=>'跳过 '+i.path+'：'+i.reason),'继续恢复？'].join('\n')
+            .map(v=>tr("严格替换 ", "Replace exactly: ")+v.name+tr('：', ': ')+v.local+' → '+v.cloud)
+          const lines=review.targets.map(t=>(t.action==='delete'?tr("删除 ", "Delete: "):t.action==='add'?tr("新增 ", "Add: "):tr("覆盖 ", "Overwrite: "))+t.path)
+          const msg=[tr("写入前复核：共 ", "Review before writing: ")+review.targets.length+tr(" 项；替换或删除 ", " items; replaced or deleted: ")+changes.length+tr(" 项。", "."),
+            ...(review.links||[]).map(l=>tr("连接本机插件 ", "Link local plugin: ")+l.name+" · "+l.localRoot),...versionLines,...(review.warnings||[]).map(message),...lines,...review.skippedUnsafe.map(i=>tr("跳过 ", "Skip: ")+i.path+tr('：', ': ')+message(i.reason)),tr("继续恢复？", "Continue restoring?")].join('\n')
           setReview({msg,params:{...params,targetStamp:review.stamp}})
-        }catch(e){setNotice('核对未通过：'+e.message)}finally{setBusy(false)}
+        }catch(e){setNotice(tr("核对未通过：", "Verification failed: ")+e.message)}finally{setBusy(false)}
       }
       const executeReview=async params=>{
         setBusy(true);setNotice('');setReview(null)
         try{
           const job=await apiCall('POST','/snapshot/restore',params)
           setSnapRestoreJob(job)
-          setNotice('正在恢复，请等待结果。')
-        } catch (e) { setNotice(`启动恢复失败：${e.message}`) } finally { setBusy(false) }
+          setNotice(tr("正在恢复，请等待结果。", "Restoring. Please wait."))
+        } catch (e) { setNotice(tr("启动恢复失败：{0}", "Could not start restore: {0}", e.message)) } finally { setBusy(false) }
       }
 
       const fmtKB = bytes => bytes >= 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${bytes || 0} B`
@@ -1554,13 +1753,13 @@ const cloudArt=`<svg class="cloudart" viewBox="0 0 212 175" aria-hidden="true"><
         const s = String(raw || '').trim()
         if (!s) return ''
         if (s.length <= 24) return s
-        if (s.startsWith('engines.dsh:')) return '多版本范围限定'
+        if (s.startsWith('engines.dsh:')) return tr("多版本范围限定", "Multiple version ranges")
         return `${s.slice(0, 22)}…`
       }
       const compactReason = p => {
         const r = String(p?.reason || '')
         // 把冗长的 engines.dsh 区间串收进 tooltip，表格行保持清爽易扫读
-        return r.replace(/（要求\s+[^）]{24,}）/, '（版本声明过旧）')
+        return r.replace(/（要求\s+[^）]{24,}）/, tr("（版本声明过旧）", " (outdated requirements)"))
       }
 
       const dest=state.destination||gh
@@ -1579,7 +1778,7 @@ const cloudArt=`<svg class="cloudart" viewBox="0 0 212 175" aria-hidden="true"><
           if(provider==='test'){await refreshState();setNotice(result.check);return}
           setPullHistory([]);setPullPreview(null);setPushPreview(null);setSelectedCommitSha('')
           setTab(0);setPanel(provider==='github'&&!gh.connected?'github':null)
-          setNotice(({forget:'已忘记这台电脑上的账号',resume:'已连接保存的网盘',migrate:'已迁移到本机加密保管'})[provider]||(provider==='webdav'?(result.hasBackup?'WebDAV 已连接，建议先查看云端记录。':'WebDAV 已连接，目录里还没有环境备份。'):provider==='github'?'已切换到 GitHub':'已断开 WebDAV，未切换到其他服务。'))
+          setNotice(({forget:tr("已忘记这台电脑上的账号", "Account forgotten on this device"),resume:tr("已连接保存的网盘", "Connected to saved storage"),migrate:tr("已迁移到本机加密保管", "Moved to encrypted local storage")})[provider]||(provider==='webdav'?(result.hasBackup?tr("WebDAV 已连接，建议先查看云端记录。", "WebDAV connected. Review cloud history first."):tr("WebDAV 已连接，目录里还没有环境备份。", "WebDAV connected. No backups in this folder yet.")):provider==='github'?tr("已切换到 GitHub", "Switched to GitHub"):tr("已断开 WebDAV，未切换到其他服务。", "WebDAV disconnected. No other service selected.")))
           await refreshState()
         }catch(e){setNotice(e.message)}finally{setFields(x=>({...x,password:''}));setBusy(false)}
       }
@@ -1602,16 +1801,16 @@ const cloudArt=`<svg class="cloudart" viewBox="0 0 212 175" aria-hidden="true"><
           a.href=URL.createObjectURL(new Blob([bytes],{type:'application/gzip'}))
           a.download='DSH-'+new Date().toISOString().slice(0,10)+'.dsh.gz'
           a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000)
-          setNotice('已请求下载，请核对保存位置。本地包未加密，请妥善保管。')
+          setNotice(tr("已请求下载，请核对保存位置。本地包未加密，请妥善保管。", "Download requested. Verify the location and keep the unencrypted file safe."))
         }catch(e){setNotice(e.message)}finally{setBusy(false)}
       }
       const importLocal=async e=>{
         const file=e.target.files?.[0];e.target.value=''
         if(!file)return
-        if(file.size>16*1024*1024){setNotice('导入包过大');return}
+        if(file.size>16*1024*1024){setNotice(tr("导入包过大", "File too large"));return}
         const reader=new FileReader()
         reader.onload=()=>{setSelectedCommitSha('');setPullPreview(null);openSnapDrawer('pull','',String(reader.result).split(',')[1])}
-        reader.onerror=()=>setNotice('不能读取文件')
+        reader.onerror=()=>setNotice(tr("不能读取文件", "Cannot read file"))
         reader.readAsDataURL(file)
       }
       const manage=async(op='list',data={})=>{
@@ -1622,15 +1821,15 @@ const cloudArt=`<svg class="cloudart" viewBox="0 0 212 175" aria-hidden="true"><
           if(op==='list')setBackups(next.backups)
           if(op==='save'||op==='clean')setArchivePage(0)
         }catch(e){
-          setNotice('读取或操作本机存档失败，请刷新重试：'+e.message)
+          setNotice(tr("读取或操作本机存档失败，请刷新重试：", "Could not access local backups. Refresh and retry: ")+e.message)
           if(op==='list'){
             // Keep recovery accessible if the archive index cannot be opened.
             try{setBackups((await apiCall('GET','/snapshot/backup-list')).items)}catch{setBackups(null)}
           }
         }finally{setBusy(false)}
       }
-      const filtered=(library?.items||[]).filter(x=>[x.note,x.reason,momentText(x.at)].join(' ').toLowerCase().includes(match.toLowerCase()))
-      function momentText(s){return new Date(s).toLocaleString()}
+      const filtered=(library?.items||[]).filter(x=>[x.note,message(x.reason),momentText(x.at)].join(' ').toLowerCase().includes(match.toLowerCase()))
+      function momentText(s){return new Date(s).toLocaleString(language==='en'?'en-US':'zh-CN')}
       const view=async i=>{
         setTab(i);setNotice('')
         if(!i)return
@@ -1640,30 +1839,36 @@ const cloudArt=`<svg class="cloudart" viewBox="0 0 212 175" aria-hidden="true"><
           if(i===2){setBackups(null);await manage()}
         }catch(e){setNotice(e.message)}finally{setBusy(false)}
       }
-      const label={native:'正常',disabled:'已停用',paused:'已暂停',bridged:'已放行',issue:'需要处理'}
-      const names=p=>p.displayNames?.find(n=>/[\u3400-\u9fff]/.test(n))||({'dsh-mnemon':'记忆系统','@next-ai-drawio/dsh':'Draw.io 画图','@zhangfengshun/dsh-remote-ssh':'远程 SSH','cc-safety-net':'命令安全保护','@changfenhuang/dsh-genui':'生成式界面','dsh-free-search':'免费搜索'})[p.id]||p.displayNames?.find(n=>n!==p.id)||p.id
+      const label={native:tr("正常", "Healthy"),disabled:tr("已停用", "Disabled"),paused:tr("已暂停", "Paused"),bridged:tr("已放行", "Allowed"),issue:tr("需要处理", "Issue")}
+      const scopeOption=(key,checked,title,description,badge,color)=>h('label',{
+        className:'scopeOption'+(key==='includeRuntime'?' runtime':''),
+      },
+        h('input',{type:'checkbox',name:key,checked,disabled:busy,
+          onChange:e=>handleSaveSnapConfig({...snapCfg,[key]:e.target.checked})}),
+        h('span',null,h('strong',null,title),h('small',null,description)),
+        badge&&h('span',{className:'dpg-badge '+color},badge))
       const tile=p=>/mnemon|memo/.test(p.id)?'book':/draw/.test(p.id)?'flow':/search/.test(p.id)?'search':/ssh|ops/.test(p.id)?'terminal':/safety|guard/.test(p.id)?'shield':/browser/.test(p.id)?'browser':'layers'
       const showDetail=p=>{setDetail(p.id);setNotice('')}
       const plugin=p=>h('div',{className:'grid item',key:p.id,'data-status':p.status,onClick:()=>showDetail(p)},
         h('button',{className:'name',title:p.id},
           h('span',{className:'tile t'+(p.id.length%4)},glyph(tile(p))),
           h('span',{className:'grow'},h('b',{className:'cut'},names(p)),names(p)!==p.id&&h('span',{className:'small cut'},p.id))),
-        h('div',{className:'version cut',title:p.declared},p.version||'—',p.availableUpdate&&h('b',{className:'blue'},' → '+p.availableUpdate.latest)),
-        h('span',{className:'status '+({issue:'bad',paused:'bad',native:'ok',bridged:'warn'}[p.status]||'sub')},h('span',{className:'dot'}),p.needsApproval?'待放行':label[p.status]||p.status),
+        h('div',{className:'version cut',title:message(p.declared)},p.version||'—',p.availableUpdate&&h('b',{className:'blue'},' → '+p.availableUpdate.latest)),
+        h('span',{className:'status '+({issue:'bad',paused:'bad',native:'ok',bridged:'warn'}[p.status]||'sub')},h('span',{className:'dot'}),p.needsApproval?tr("待放行", "Pending"):label[p.status]||p.status),
         h('div',{className:'flex rowactions',onClick:e=>e.stopPropagation()},
-          p.status==='issue'?btn('查看原因',()=>showDetail(p),'link'):
-            p.availableUpdate&&scOk?btn('更新',()=>handleUpdateOne(p.id,p.availableUpdate.latest,false),'link'):btn('详情',()=>showDetail(p),'link sub'),
-          small('管理 '+p.id,'more',()=>showDetail(p))))
+          p.status==='issue'?btn(tr("查看原因", "See why"),()=>showDetail(p),'link'):
+            p.availableUpdate&&scOk?btn(tr("更新", "Update"),()=>handleUpdateOne(p.id,p.availableUpdate.latest,false),'link'):btn(tr("详情", "Details"),()=>showDetail(p),'link sub'),
+          small(tr("管理 ", "Manage ")+p.id,'more',()=>showDetail(p))))
       const choose=f=>{setTab(0);setPage(1);setFilter(f)}
-      const toast=notice?h('div',{className:'dpg-notice-bar',role:'status'},h('span',null,notice),small('关闭提示','close',()=>setNotice(''))):null
+      const toast=notice?h('div',{className:'dpg-notice-bar',role:'status'},h('span',null,message(notice)),small(tr("关闭提示", "Dismiss"),'close',()=>setNotice(''))):null
       const stats=pullPreview?.statusChanges
       const choiceNames={
-        'snapshot/profile/package.json':'插件启停与顺序',
-        'snapshot/profile/compatibility.json':'兼容设置',
-        'snapshot/profile/pnpm-workspace.yaml':'插件安装设置',
-        'snapshot/safety/rule.json':'命令保护规则',
-        'snapshot/plugin-data/storages/workspace.json':'工作区设置',
-        'snapshot/plugin-data/mnemon/runtime/USER.md':'记忆系统 · 用户偏好'
+        'snapshot/profile/package.json':tr("插件启停与顺序", "Plugins and load order"),
+        'snapshot/profile/compatibility.json':tr("兼容设置", "Compatibility"),
+        'snapshot/profile/pnpm-workspace.yaml':tr("插件安装设置", "Installation settings"),
+        'snapshot/safety/rule.json':tr("命令保护规则", "Command protection"),
+        'snapshot/plugin-data/storages/workspace.json':tr("工作区设置", "Workspaces"),
+        'snapshot/plugin-data/mnemon/runtime/USER.md':tr("记忆系统 · 用户偏好", "Memory · Preferences")
       }
       const choices=[...(pullPreview?.patchSelections||pullPreview?.patchConflicts||[]),...(pullPreview?.fileChoices||[])].filter(c=>{
         if(!onlyDirectoryId)return !c.key.startsWith('snapshot/custom/uncensored-models/')||
@@ -1673,36 +1878,42 @@ const cloudArt=`<svg class="cloudart" viewBox="0 0 212 175" aria-hidden="true"><
           (k.startsWith('provider:llm-pi-ai/')?'id:llm-pi-ai':k)===c.key)
       }).sort((a,b)=>Number(!choiceNames[a.key])-Number(!choiceNames[b.key]))
 
-      const moment=t=>t?new Date(t).toLocaleString():''
-      return h('div',{className:'dpg-wrap env15 '+(dark?'night':'day')},
-        h('div',{className:'flex env-title'},brandIcon(32),h('strong',null,'环境管理'),
+      const moment=t=>t?new Date(t).toLocaleString(language==='en'?'en-US':'zh-CN'):''
+      return h('div',{lang:language==='en'?'en':'zh-CN',className:'dpg-wrap env15 '+(dark?'night':'day')},
+        h('div',{className:'flex env-title'},brandIcon(32),h('strong',null,tr("环境管理", "Environment")),
           h('span',{className:'small'},'DSH '+(state.lastDshVersion||'—')),
-          h('div',{className:'end flex'},small('本机备份','undo',()=>view(2),locked),small('切换明暗',dark?'sun':'moon',()=>setDark(!dark)),small('备份范围','gear',()=>openSnapDrawer('scope'),locked))),
-        snapSummary.error&&h('div',{className:'dpg-card amber'},snapSummary.error),
+          h('div',{className:'end flex'},
+            h('span',{className:'env-language-picker'},
+              glyph('language'),
+              h('select',{className:'env-language',value:language,'aria-label':tr('界面语言','Interface language'),
+                title:tr('切换语言 · Switch language','Switch language · 切换语言'),onChange:e=>{setNotice('');setLanguage(e.target.value)}},
+                h('option',{value:'zh',lang:'zh-CN'},'中文'),h('option',{value:'en',lang:'en'},'English'))),
+            small(tr("本机备份", "Local backups"),'undo',()=>view(2),locked),small(tr("切换明暗", "Toggle theme"),dark?'sun':'moon',()=>setDark(!dark)),small(tr("备份范围", "Backup scope"),'gear',()=>openSnapDrawer('scope'),locked))),
+        snapSummary.error&&h('div',{className:'dpg-card amber'},message(snapSummary.error)),
         h('div',{className:'overview'},
           h('div',{className:'card feature hero'},art(wave),
-            h('div',{className:'label'},glyph('shield',scOk?'ok':'bad'),scOk?'管理器自检通过':'管理器自检失败'),
-            h('h1',null,!scOk?'写入已锁定':counts.red?counts.red+' 个插件需要关注':state.pendingFixes?state.pendingFixes+' 项修复待确认':'插件运行正常'),
-            h('p',null,'已启用 '+counts.active+' 个　·　已停用 '+counts.disabled+' 个　·　'+(state.settings?.autoFix?'自动修复':'只读体检')),
+            h('div',{className:'label'},glyph('shield',scOk?'ok':'bad'),scOk?tr("管理器自检通过", "Self-check passed"):tr("管理器自检失败", "Self-check failed")),
+            h('h1',null,!scOk?tr("写入已锁定", "Changes locked"):counts.red?counts.red+tr(" 个插件需要关注", " plugins need attention"):state.pendingFixes?state.pendingFixes+tr(" 项修复待确认", " fixes pending"):tr("插件运行正常", "Plugins healthy")),
+            h('p',null,tr("已启用 ", "Enabled: ")+counts.active+tr(" 个　·　已停用 ", " · Disabled: ")+counts.disabled+tr(" 个　·　", " · ")+(state.settings?.autoFix?tr("自动修复", "Auto-fix"):tr("只读体检", "Read-only"))),
             h('div',{className:'actions wrap'},
-              !scOk?btn('查看诊断',()=>handleOpenBrief('__self__'),'btn primary'):state.pendingFixes?btn('应用修复',runApply,'btn primary','check'):
-              counts.red?btn('查看问题',()=>{setQuery('');choose('red')},'btn primary','arrow'):btn('插件管理',()=>{setQuery('');choose('all');table.current?.scrollIntoView({block:'start'})},'btn primary','grid'),
-              btn('重新体检',runRecheck,'btn','refresh'),state.pendingRestart&&btn('立即重启',handleRestart,'btn tint'))),
+              !scOk?btn(tr("查看诊断", "Diagnostics"),()=>handleOpenBrief('__self__'),'btn primary'):state.pendingFixes?btn(tr("应用修复", "Apply fixes"),runApply,'btn primary','check'):
+              counts.red?btn(tr("查看问题", "View issues"),()=>{setQuery('');choose('red')},'btn primary','arrow'):btn(tr("插件管理", "Plugins"),()=>{setQuery('');choose('all');table.current?.scrollIntoView({block:'start'})},'btn primary','grid'),
+              btn(tr("重新体检", "Recheck"),runRecheck,'btn','refresh'),state.pendingRestart&&btn(tr("立即重启", "Restart now"),handleRestart,'btn tint'))),
           h('div',{className:'card feature cloudcard'},art(cloudArt),
-            h('div',{className:'label'},glyph('cloud'),'云端备份',h('span',{className:'pill '+(!dest.connected?'info':'connected')},dest.connected?'已连接':'未连接')),
-            small('云端设置','gear',()=>setPanel('storage'),locked),
-            h('h2',null,snapSummary.error?'请检查备份范围':snapSummary.changedCount?snapSummary.changedCount+' 项改动待备份':snapSummary.hasBaseline?'本机暂无改动':'设置你的备份'),
-            h('p',null,dest.connected?service+(dest.lastPushedAt?' · '+moment(dest.lastPushedAt):' · '+fmtKB(snapSummary.totalBytes)):isDav?(dest.status||'WebDAV 未连接'):'GitHub 私有仓库或 WebDAV'),
-            h('div',{className:'actions wrap'},btn('备份到云端',()=>openCloud('push'),'btn tint','upload',locked||isDav&&dest.readOnly),btn('从云端恢复',()=>openCloud('pull'),'btn','download')))),
+            h('div',{className:'label'},glyph('cloud'),tr("云端备份", "Cloud backup"),h('span',{className:'pill '+(!dest.connected?'info':'connected')},dest.connected?tr("已连接", "Connected"):tr("未连接", "Offline"))),
+            small(tr("云端设置", "Cloud settings"),'gear',()=>setPanel('storage'),locked),
+            h('h2',null,snapSummary.error?tr("请检查备份范围", "Review backup scope"):snapSummary.changedCount?snapSummary.changedCount+tr(" 项改动待备份", " changes to back up"):snapSummary.hasBaseline?tr("本机暂无改动", "No local changes"):tr("设置你的备份", "Set up backups")),
+            h('p',null,dest.connected?service+(dest.lastPushedAt?' · '+moment(dest.lastPushedAt):' · '+fmtKB(snapSummary.totalBytes)):isDav?(message(dest.status)||tr("WebDAV 未连接", "WebDAV offline")):tr("GitHub 私有仓库或 WebDAV", "Private GitHub repository or WebDAV")),
+            h('div',{className:'actions wrap'},btn(tr("备份到云端", "Back up"),()=>openCloud('push'),'btn tint','upload',locked||isDav&&dest.readOnly),btn(tr("从云端恢复", "Restore"),()=>openCloud('pull'),'btn','download')))),
         !side&&toast,
-        !side&&snapRestoreJob?.running&&h('div',{role:'status'},snapRestoreJob.stepLabel),
+        !side&&snapRestoreJob?.running&&h('div',{role:'status'},message(snapRestoreJob.stepLabel)),
                 // 1b. 恢复后重启自检告警：检测到插件加载异常时提供一键撤销
         state.pendingRestoreVerification?.failedPlugins?.length > 0 ? h('div', { className: 'dpg-strip red-accent' },
           h('div', { className: 'dpg-strip-head' },
             h('div', { style: { minWidth: 0, flex: 1 } },
-              h('div', { className: 'dpg-strip-title' }, '上次恢复后有插件无法加载'),
+              h('div', { className: 'dpg-strip-title' }, tr("上次恢复后有插件无法加载", "Some plugins failed after the last restore")),
               h('div', { className: 'dpg-strip-sub' },
-                `异常插件：${state.pendingRestoreVerification.failedPlugins.map(f => f.id).join('、')} · 可立即一键退回恢复前状态`
+                tr("异常插件：{0} · 可立即一键退回恢复前状态", "Affected: {0} · Undo to return to the previous state", state.pendingRestoreVerification.failedPlugins.map(f => f.id).join(tr('、', ', ')))
               )
             ),
             h('div', { className: 'dpg-actions' },
@@ -1710,7 +1921,7 @@ const cloudArt=`<svg class="cloudart" viewBox="0 0 212 175" aria-hidden="true"><
                 className: 'dpg-btn danger sm',
                 disabled: busy,
                 onClick: () => handleRollbackLastRestore(state.pendingRestoreVerification.backupId),
-              }, '↩ 一键撤销上次恢复')
+              }, tr("↩ 一键撤销上次恢复", "↩ Undo last restore"))
             )
           )
         ) : null,
@@ -1718,7 +1929,7 @@ const cloudArt=`<svg class="cloudart" viewBox="0 0 212 175" aria-hidden="true"><
         updatablePlugins.length > 0 ? h('div', { className: 'dpg-card amber' },
           h('div', { className: 'dpg-row' },
             h('div', null,
-              h('strong', null, `发现 ${updatablePlugins.length} 个插件有新版本${crossBlockedUpdates.length > 0 ? `（其中 ${crossBlockedUpdates.length} 个因版本声明过旧被官方更新器拦截）` : ''}`),
+              h('strong', null, tr("发现 {0} 个插件有新版本{1}", "{0} updates available{1}", updatablePlugins.length, crossBlockedUpdates.length > 0 ? tr("（其中 {0} 个因版本声明过旧被官方更新器拦截）", " ({0} blocked by outdated requirements)", crossBlockedUpdates.length) : '')),
               h('div', { style: { fontSize: '12px', opacity: 0.85, marginTop: '2px' } },
                 updatablePlugins.map(p => `${p.id} ${p.version} → ${p.availableUpdate.latest}`).join(' · ')
               )
@@ -1728,7 +1939,7 @@ const cloudArt=`<svg class="cloudart" viewBox="0 0 212 175" aria-hidden="true"><
                 className: 'dpg-btn primary sm',
                 disabled: busy || restoreJob?.running || !scOk,
                 onClick: handleUpdateAllCross,
-              }, restoreJob?.running ? `更新中 (${restoreJob.done}/${restoreJob.total})…` : `一键跨版更新全部 (${updatablePlugins.length})`)
+              }, restoreJob?.running ? tr("更新中 ({0}/{1})…", "Updating ({0}/{1})…", restoreJob.done, restoreJob.total) : tr("一键跨版更新全部 ({0})", "Override and update all ({0})", updatablePlugins.length))
             )
           )
         ) : null,
@@ -1736,183 +1947,156 @@ const cloudArt=`<svg class="cloudart" viewBox="0 0 212 175" aria-hidden="true"><
         restoreJob && panel !== 'pluginsMd' && panel !== 'import' ? h('div', { className: `dpg-card ${restoreJob.running ? 'amber' : 'green'}` },
           h('div', { className: 'dpg-row' },
             h('strong', null, restoreJob.running
-              ? `任务进行中 (${restoreJob.done}/${restoreJob.total})：${restoreJob.current || ''}`
-              : (restoreJob.summary || '任务已完成')
+              ? tr("任务进行中 ({0}/{1})：{2}", "In progress ({0}/{1}): {2}", restoreJob.done, restoreJob.total, restoreJob.current || '')
+              : (message(restoreJob.summary) || tr("任务已完成", "Task complete"))
             ),
             !restoreJob.running && restoreJob.succeeded?.length > 0
-              ? h('button', { className: 'dpg-btn primary sm', onClick: handleRestart }, '立即重启生效')
+              ? h('button', { className: 'dpg-btn primary sm', onClick: handleRestart }, tr("立即重启生效", "Restart now"))
               : null
           ),
           restoreJob.failed?.length > 0
-            ? h('div', { style: { fontSize: '12px', color: '#dc2626', marginTop: '6px' } },
-                `失败（${restoreJob.failed.length} 个）：${restoreJob.failed.map(f => `${f.name}(${f.error})`).join('；')}`
+            ? h('div', { style: { fontSize: '12px', color: 'var(--red, #dc2626)', marginTop: '6px' } },
+                tr("失败（{0} 个）：{1}", "Failed ({0}): {1}", restoreJob.failed.length, restoreJob.failed.map(f => `${f.name}(${message(f.error)})`).join(tr('；', '; ')))
               )
             : null
         ) : null,
 
         h('div',{className:'card listArea',ref:table},
-          h('div',{className:'tabs wrap'},...['插件管理','云端记录','本机备份'].map((name,i)=>h('button',{className:'tab '+(tab===i?'active':''),key:i,onClick:()=>view(i),disabled:locked},glyph(['grid','cloud','undo'][i]),name,!i&&h('span',{className:'counter'},counts.all))),
-          h('div',{className:'flex end wrap'},tab===0&&btn('检查更新',handleCheckUpdates,'btn','refresh'),btn(tab?'刷新':'更多工具',tab?()=>view(tab):()=>setPanel('tools'),'btn',tab?'refresh':'more'))),
+          h('div',{className:'tabs wrap'},...[tr("插件管理", "Plugins"),tr("云端记录", "Cloud history"),tr("本机备份", "Local backups")].map((name,i)=>h('button',{className:'tab '+(tab===i?'active':''),key:i,onClick:()=>view(i),disabled:locked},glyph(['grid','cloud','undo'][i]),name,!i&&h('span',{className:'counter'},counts.all))),
+          h('div',{className:'flex end wrap'},tab===0&&btn(tr("检查更新", "Check updates"),handleCheckUpdates,'btn','refresh'),btn(tab?tr("刷新", "Refresh"):tr("更多工具", "More tools"),tab?()=>view(tab):()=>setPanel('tools'),'btn',tab?'refresh':'more'))),
           tab===0?h(React.Fragment,null,
             h('div',{className:'toolbar wrap'},
-              h('div',{className:'filters'},...Object.entries({all:'全部',red:'待处理',update:'可更新',disabled:'已停用',bridged:'已放行',native:'正常'}).map(([k,v])=>h('button',{key:k,className:'filter '+(filter===k?'active':''),onClick:()=>choose(k)},v,h('b',null,k==='update'?updatablePlugins.length:counts[k])))),
-              h('label',{className:'finder'},glyph('search'),h('input',{type:'search',placeholder:'搜索插件名称或包名',value:query,onChange:e=>{setQuery(e.target.value);setPage(1)}}))),
-            h('div',{className:'grid head'},...['插件名称','版本','状态 ↑','操作'].map(t=>h('span',{key:t},t))),
-            rows.length?rows.slice((current-1)*10,current*10).map(plugin):h('p',{className:'empty'},'没有符合条件的插件'),
-            h('div',{className:'pager wrap'},h('span',{className:'sub'},'共 '+rows.length+' 个插件 · 每页 10 个'),
+              h('div',{className:'filters'},...Object.entries({all:tr("全部", "All"),red:tr("待处理", "Issues"),update:tr("可更新", "Updates"),disabled:tr("已停用", "Disabled"),bridged:tr("已放行", "Allowed"),native:tr("正常", "Healthy")}).map(([k,v])=>h('button',{key:k,className:'filter '+(filter===k?'active':''),onClick:()=>choose(k)},v,h('b',null,k==='update'?updatablePlugins.length:counts[k])))),
+              h('label',{className:'finder'},glyph('search'),h('input',{type:'search',placeholder:tr("搜索插件名称或包名", "Search by name or package"),value:query,onChange:e=>{setQuery(e.target.value);setPage(1)}}))),
+            h('div',{className:'grid head'},...[tr("插件名称", "Plugin"),tr("版本", "Version"),tr("状态 ↑", "Status ↑"),tr("操作", "Actions")].map(t=>h('span',{key:t},t))),
+            rows.length?rows.slice((current-1)*10,current*10).map(plugin):h('p',{className:'empty'},tr("没有符合条件的插件", "No matching plugins")),
+            h('div',{className:'pager wrap'},h('span',{className:'sub'},tr("共 ", "")+rows.length+tr(" 个插件 · 每页 10 个", " plugins · 10 per page")),
               h('div',{className:'flex wrap'},...Array.from({length:pages},(_,i)=>h('button',{key:i,className:'icon '+(i+1===current?'active':''),'aria-current':i+1===current?'page':undefined,onClick:()=>{setPage(i+1);table.current?.scrollIntoView({block:'nearest'})}},i+1)))))
           :tab===1?h('div',{className:'records'},
-            !dest.connected?btn('连接云端',()=>setPanel('storage'),'btn tint','cloud'):
-            !pullHistory.length?h('p',null,busy?'正在读取…':'暂无记录'):pullHistory.map((v,i)=>h('div',{key:v.sha,className:'rec wrap'},glyph('cloud'),h('div',{className:'grow'},h('strong',null,v.message||'环境备份'),h('p',null,moment(v.date)+' · '+v.shortSha)),btn('查看差异',()=>openCloud('pull',v.sha),'btn tint'))),
-            cursor&&btn('加载更早的备份',async()=>{try{
+            !dest.connected?btn(tr("连接云端", "Connect"),()=>setPanel('storage'),'btn tint','cloud'):
+            !pullHistory.length?h('p',null,busy?tr("正在读取…", "Loading…"):tr("暂无记录", "No history yet")):pullHistory.map((v,i)=>h('div',{key:v.sha,className:'rec wrap'},glyph('cloud'),h('div',{className:'grow'},h('strong',null,v.message||tr("环境备份", "Environment backup")),h('p',null,moment(v.date)+' · '+v.shortSha)),btn(tr("查看差异", "Compare"),()=>openCloud('pull',v.sha),'btn tint'))),
+            cursor&&btn(tr("加载更早的备份", "Load older backups"),async()=>{try{
               const more=await apiCall('POST','/snapshot/history',{cursor})
               setPullHistory(prev=>[...prev,...more.commits]);setCursor(more.cursor);if(more.warning)setNotice(more.warning)
             }catch(e){setNotice(e.message)}}))
           :h('div',{className:'records'},
-            h('div',{className:'rec wrap'},h('div',{className:'grow'},h('strong',null,'离线搬家'),h('p',null,'压缩包不加密，只导入可信文件。安装缺少的插件可能仍需联网。')),
-              btn('导出备份包',()=>exportLocal(),'btn tint','download'),
-              h('label',{className:'btn'},'导入并检查',h('input',{hidden:true,type:'file',accept:'.gz',onChange:importLocal,disabled:locked}))),
+            h('div',{className:'rec wrap'},h('div',{className:'grow'},h('strong',null,tr("离线搬家", "Offline transfer")),h('p',null,tr("压缩包不加密，只导入可信文件。安装缺少的插件可能仍需联网。", "Archives are not encrypted. Only import trusted files. Missing plugins may require internet access."))),
+              btn(tr("导出备份包", "Export backup"),()=>exportLocal(),'btn tint','download'),
+              h('label',{className:'btn'},tr("导入并检查", "Import and check"),h('input',{hidden:true,type:'file',accept:'.gz',onChange:importLocal,disabled:locked}))),
             library&&h('div',{className:'dpg-card stack'},
-              h('div',{className:'rec wrap'},h('strong',{className:'grow'},'本机存档 · '+library.items.length+' 份'),
-                btn('立即留一份',()=>manage('save'),'btn tint'),
+              h('div',{className:'rec wrap'},h('strong',{className:'grow'},tr("本机存档 · ", "Local snapshots · ")+library.items.length+tr(" 份", "")),
+                btn(tr("立即留一份", "Back up now"),()=>manage('save'),'btn tint'),
                 h('select',{className:'dpg-input',style:{width:'auto'},disabled:locked,value:library.minutes,onChange:e=>manage('schedule',{minutes:+e.target.value,clean:library.clean})},
-                  ...[[0,'不定时备份'],[15,'每 15 分钟'],[60,'每小时'],[1440,'每天']].map(([v,s])=>h('option',{key:v,value:v},s)))),
-              h('p',{className:'sub'},'DSH 运行期间有变化时留档，上份不可读时补建，不上传。'+(library.checked?'上次检查 '+moment(library.checked):'')),
-              library.error&&h('p',{className:'bad'},library.error),
-              h('details',null,h('summary',null,'保留与清理 · '+library.ids.length+' 份可清理'),
-                h('p',null,'保留最近 10 份、最近 6 个有备份的月份各 1 份和全部锁定项。仅限下方本机存档。'),
+                  ...[[0,tr("不定时备份", "Off")],[15,tr("每 15 分钟", "Every 15 minutes")],[60,tr("每小时", "Hourly")],[1440,tr("每天", "Daily")]].map(([v,s])=>h('option',{key:v,value:v},s)))),
+              h('p',{className:'sub'},tr("DSH 运行期间有变化时留档，上份不可读时补建，不上传。", "While DSH runs, save changes locally and replace unreadable snapshots. Nothing is uploaded.")+(library.checked?tr("上次检查 ", " Last checked ")+moment(library.checked):'')),
+              library.error&&h('p',{className:'bad'},message(library.error)),
+              h('details',null,h('summary',null,tr("保留与清理 · ", "Retention · ")+library.ids.length+tr(" 份可清理", " removable")),
+                h('p',null,tr("保留最近 10 份、最近 6 个有备份的月份各 1 份和全部锁定项。仅限下方本机存档。", "Keep the latest 10, one for each of the last 6 months with backups, and all locked snapshots. Local only.")),
                 h('p',{className:'sub',style:{overflowWrap:'anywhere'}},library.root),
-                ...library.items.filter(x=>library.ids.includes(x.id)).map(x=>h('p',{key:x.id},moment(x.at)+' · '+(x.note||x.reason))),
+                ...library.items.filter(x=>library.ids.includes(x.id)).map(x=>h('p',{key:x.id},moment(x.at)+' · '+(x.note||message(x.reason)))),
                 h('label',null,h('input',{type:'checkbox',checked:library.clean,disabled:locked,onChange:e=>{
-                  if(!e.target.checked||window.confirm('从下次写入存档起按上述规则清理？不影响云端。'))manage('schedule',{minutes:library.minutes,clean:e.target.checked})
-                }}),' 存档后自动清理'),
-                !!library.ids.length&&btn('清理以上存档',()=>{if(window.confirm('确认删除列出的本机存档？'))manage('clean',{confirm:library.confirm})})),
-              library.items.length>0&&h('input',{className:'dpg-input',placeholder:'查找日期或备注',value:match,onChange:e=>{setMatch(e.target.value);setArchivePage(0)}}),
+                  if(!e.target.checked||window.confirm(tr("从下次写入存档起按上述规则清理？不影响云端。", "Apply this policy starting with the next snapshot? Cloud backups are unaffected.")))manage('schedule',{minutes:library.minutes,clean:e.target.checked})
+                }}),tr(" 存档后自动清理", " Clean up after saving")),
+                !!library.ids.length&&btn(tr("清理以上存档", "Clean up"),()=>{if(window.confirm(tr("确认删除列出的本机存档？", "Delete the listed local snapshots?")))manage('clean',{confirm:library.confirm})})),
+              library.items.length>0&&h('input',{className:'dpg-input',placeholder:tr("查找日期或备注", "Find date or note"),value:match,onChange:e=>{setMatch(e.target.value);setArchivePage(0)}}),
               ...filtered.slice(archivePage*10,archivePage*10+10).map(x=>h('div',{className:'rec wrap',key:x.id},
-                h('div',{className:'grow'},h('strong',null,(x.unavailable?'不可读 · ':'')+(x.note||x.reason)),h('p',null,moment(x.at)+' · '+fmtKB(x.bytes))),
-                btn(x.locked?'解锁':'锁定',()=>manage('tag',{id:x.id,locked:!x.locked}),'link'),
-                editing?.id===x.id?h('div',{className:'flex wrap'},h('input',{value:editing.note,maxLength:100,className:'dpg-input',onChange:e=>setEditing({...editing,note:e.target.value})}),btn('保存',()=>{manage('tag',editing);setEditing(null)},'link'),btn('取消',()=>setEditing(null),'link')):btn('备注',()=>setEditing({id:x.id,note:x.note}), 'link'),
-                btn('导出',()=>exportLocal(x.id),'link'),
-                btn('查看差异',()=>{setSelectedCommitSha('');setPullPreview(null);openSnapDrawer('pull','',null,x.id)},'btn tint'))),
+                h('div',{className:'grow'},h('strong',null,(x.unavailable?tr("不可读 · ", "Unreadable · "):'')+(x.note||message(x.reason))),h('p',null,moment(x.at)+' · '+fmtKB(x.bytes))),
+                btn(x.locked?tr("解锁", "Unlock"):tr("锁定", "Lock"),()=>manage('tag',{id:x.id,locked:!x.locked}),'link'),
+                editing?.id===x.id?h('div',{className:'flex wrap'},h('input',{value:editing.note,maxLength:100,className:'dpg-input',onChange:e=>setEditing({...editing,note:e.target.value})}),btn(tr("保存", "Save"),()=>{manage('tag',editing);setEditing(null)},'link'),btn(tr("取消", "Cancel"),()=>setEditing(null),'link')):btn(tr("备注", "Note"),()=>setEditing({id:x.id,note:x.note}), 'link'),
+                btn(tr("导出", "Export"),()=>exportLocal(x.id),'link'),
+                btn(tr("查看差异", "Compare"),()=>{setSelectedCommitSha('');setPullPreview(null);openSnapDrawer('pull','',null,x.id)},'btn tint'))),
               filtered.length>10&&h('div',{className:'pager wrap'},...Array.from({length:Math.ceil(filtered.length/10)},(_,i)=>btn(String(i+1),()=>setArchivePage(i),i===archivePage?'btn tint':'btn')))),
-            h('strong',null,'恢复前留底'),
-            snapSummary.rescueCommand&&btn('复制离线查看命令',async()=>{await copyToClipboard(snapSummary.rescueCommand);setNotice('退出 DSH 后运行，仅列出留底，不会改动文件。')},'btn','undo'),
-                    backups?h('div',{className:'dpg-card'},backups.length?'先比较文件，再确认还原。操作前额外保留当前文件。':'暂无本机留底',
+            h('strong',null,tr("恢复前留底", "Pre-restore copies")),
+            snapSummary.rescueCommand&&btn(tr("复制离线查看命令", "Copy list command"),async()=>{await copyToClipboard(snapSummary.rescueCommand);setNotice(tr("退出 DSH 后运行，仅列出留底，不会改动文件。", "Run after exiting DSH to list copies without changing files."))},'btn','undo'),
+                    backups?h('div',{className:'dpg-card'},backups.length?tr("先比较文件，再确认还原。操作前额外保留当前文件。", "Compare before restoring. A copy of current files will be kept."):tr("暂无本机留底", "No local copies"),
           ...backups.map(b=>h('div',{key:b.id,className:'rec wrap'},h('div',{className:'grow',title:b.id},
-              h('strong',null,(b.rolled?'已撤销':b.failures?.length?'撤销未完成':!b.done?'已中断':b.safety?'安全副本':b.verified?'已验证':'待核对')+(b.locked?' · 锁定':'')),
+              h('strong',null,(b.rolled?tr("已撤销", "Undone"):b.failures?.length?tr("撤销未完成", "Undo incomplete"):!b.done?tr("已中断", "Interrupted"):b.safety?tr("安全副本", "Safety copy"):b.verified?tr("已验证", "Verified"):tr("待核对", "Review"))+(b.locked?tr(" · 锁定", " · Locked"):'')),
               h('p',null,b.id.slice(8,18)+' '+b.id.slice(19,27).replaceAll('-',':')+' UTC · '+fmtKB(b.bytes)+' · '+b.id.slice(-8))),
 
-            !b.rolled&&snapSummary.rescueCommand&&btn('复制自救命令',async()=>{
+            !b.rolled&&snapSummary.rescueCommand&&btn(tr("复制自救命令", "Copy recovery command"),async()=>{
               await copyToClipboard(snapSummary.rescueCommand+' '+b.id)
-              setNotice('已指定 '+b.id+'，退出 DSH 后运行，将先保护当前文件再还原。')
+              setNotice(tr("已指定 ", "Selected ")+b.id+tr("，退出 DSH 后运行，将先保护当前文件再还原。", ". Run after exiting DSH to save current files and restore this copy."))
             },'link'),
             !b.rolled?h('button',{className:'dpg-btn sm',disabled:busy,onClick:async()=>{
               {await handleRollbackLastRestore(b.id);await manage()}
-            }},b.failures?.length?'重试撤销':b.done?'还原此份':'核对中断现场'):null,
+            }},b.failures?.length?tr("重试撤销", "Retry undo"):b.done?tr("还原此份", "Restore copy"):tr("核对中断现场", "Inspect interruption")):null,
             b.done&&!b.locked&&!b.failures?.length?h('button',{className:'dpg-btn sm',disabled:busy,onClick:async()=>{
-              if(!window.confirm('永久删除本机留底 '+b.id+'？'))return
+              if(!window.confirm(tr("永久删除本机留底 ", "Permanently delete local copy ")+b.id+'？'))return
               try {setBackups((await apiCall('POST','/snapshot/delete-backup',{backupId:b.id,confirmId:b.id})).items)}
               catch(e){setNotice(e.message)}
-            }},'删除此份'):null))):h('p',{role:'status'},busy?'正在读取留底…':'留底列表暂不可用，请刷新重试。'),
+            }},tr("删除此份", "Delete copy")):null))):h('p',{role:'status'},busy?tr("正在读取留底…", "Loading copies…"):tr("留底列表暂不可用，请刷新重试。", "Copies unavailable. Refresh and retry.")),
 
           )),
-        side&&h(Sheet,{close,title:review?'核对写入内容':selected?'插件详情':({scope:'备份范围',storage:'云端设置',pull:'对比差异',push:'确认备份',tools:'更多工具',github:'连接 GitHub',import:'导入清单',pluginsMd:'插件清单',brief:'诊断',exact:'指定版本'})[side],toast},
+        side&&h(Sheet,{close,title:review?tr("核对写入内容", "Review changes"):selected?tr("插件详情", "Plugin details"):({scope:tr("备份范围", "Backup scope"),storage:tr("云端设置", "Cloud settings"),pull:tr("对比差异", "Compare changes"),push:tr("确认备份", "Confirm backup"),tools:tr("更多工具", "More tools"),github:tr("连接 GitHub", "Connect GitHub"),import:tr("导入清单", "Import list"),pluginsMd:tr("插件清单", "Plugin list"),brief:tr("诊断", "Diagnostics"),exact:tr("指定版本", "Choose version")})[side],toast},
           panel==='tools'&&h('div',{className:'stack'},
-            btn('导入本地清单',()=>setPanel('import'),'btn','download'),btn('查看 / 导出清单',()=>{setPulledInfo(null);setPanel('pluginsMd')},'btn','book'),
-            btn('安装指定版本',()=>setPanel('exact'),'btn','plus'),btn('备份范围',()=>{setPanel(null);openSnapDrawer('scope')},'btn','gear'),
-            btn('云端设置',()=>setPanel('storage'),'btn','cloud'),btn(state.settings?.autoFix?'关闭自动修复':'开启自动修复',handleToggleAutoFix,'btn','shield',locked||!scOk),
-            btn('查看项目主页',()=>handleOpenGithubUrl(REPO_URL),'link')),
+            btn(tr("导入本地清单", "Import local list"),()=>setPanel('import'),'btn','download'),btn(tr("查看 / 导出清单", "View / export list"),()=>{setPulledInfo(null);setPanel('pluginsMd')},'btn','book'),
+            btn(tr("安装指定版本", "Install version"),()=>setPanel('exact'),'btn','plus'),btn(tr("备份范围", "Backup scope"),()=>{setPanel(null);openSnapDrawer('scope')},'btn','gear'),
+            btn(tr("云端设置", "Cloud settings"),()=>setPanel('storage'),'btn','cloud'),btn(state.settings?.autoFix?tr("关闭自动修复", "Disable auto-fix"):tr("开启自动修复", "Enable auto-fix"),handleToggleAutoFix,'btn','shield',locked||!scOk),
+            btn(tr("查看项目主页", "Project page"),()=>handleOpenGithubUrl(REPO_URL),'link')),
           panel==='storage'&&h('div',{className:'stack'},
-            h('strong',null,'当前选择 · '+service+(dest.connected?'（已连接）':'（未连接）')),
-            btn(gh.connected?'使用已连接的 GitHub':'连接 GitHub',()=>disconnect('github'),'btn','cloud'),
-            gh.connected&&btn('退出 GitHub',async()=>{await apiCall('POST','/github/disconnect');await refreshState()},'link'),
-            dest.legacyGithub&&dest.canSave&&btn('将旧 GitHub 授权迁入 Windows 加密保管',()=>disconnect('migrate')),
-            dest.githubError&&h('p',null,dest.githubError),
-            h('strong',null,'WebDAV · '+(isDav?dest.status||'未连接':'未选用')),
-            isDav&&dest.check&&h('div',{className:'decision'},dest.check),
-            ...(dest.accounts||[]).map(a=>h('div',{className:'rec wrap',key:a.id},h('strong',{className:'grow'},a.label+(dest.activeId===a.id?' · 当前':'')),btn('连接',()=>disconnect('resume',a.id),'btn tint'),btn('忘记',()=>{if(window.confirm('仅移除此设备保存的连接？'))disconnect('forget',a.id)},'link'))),
-            h('p',null,'连接时只读检查，换机需重新登录。'+(dest.auto?'已开启启动后自动连接，不上传或覆盖。':'记住密码和自动连接可在下方设置。')),
-            h('details',{open:!dest.accounts?.length},h('summary',null,'添加连接或重新填写密码'),h('div',{className:'stack'},h('label',null,'连接名称（可选）',h('input',{className:'dpg-input',value:fields.label,onChange:e=>setFields({...fields,label:e.target.value})})),
-            ...[['url','HTTPS 目录地址'],['username','用户名'],['password','应用密码']].map(([k,v])=>h('label',{key:k},v,h('input',{className:'dpg-input',autoComplete:'off',type:k==='password'?'password':'text',value:fields[k],onChange:e=>setFields({...fields,[k]:e.target.value})}))),
-            dest.canSave?h('label',null,h('input',{type:'checkbox',checked:fields.remember,onChange:e=>setFields({...fields,remember:e.target.checked})}),' 在此设备记住登录信息 · Windows 加密'):h('p',null,'当前系统仅本次有效'),
-            fields.remember&&h('label',null,h('input',{type:'checkbox',checked:fields.auto,onChange:e=>setFields({...fields,auto:e.target.checked})}),' 启动后自动连接'),
-            btn('连接 WebDAV',()=>disconnect('webdav'),'btn primary','cloud',locked||!fields.url))),
-            isDav&&dest.connected&&btn('验证读写和防覆盖',()=>{if(window.confirm('将在当前目录新建并清理一个临时测试文件，不改备份。继续？'))disconnect('test')}),
-            isDav&&dest.connected&&btn('断开 WebDAV',()=>disconnect('disconnect'),'link')),
-          selected&&h('div',{className:'stack'},h('h3',null,names(selected)),h('p',null,selected.id+' · '+selected.version+' · '+(selected.needsApproval?'待放行':label[selected.status])),
-            h('div',{className:'rec'},selected.reason||compactReason(selected)),selected.lastRuntimeError&&h('p',{className:'bad'},selected.lastRuntimeError),
-            selected.declared&&h('p',null,'兼容范围：'+shortDeclared(selected.declared)),
-            typeof openPackage==='function'&&btn('打开插件页面',()=>{close();openPackage(selected.id)}),
-            scOk&&selected.availableUpdate&&btn('更新至 '+selected.availableUpdate.latest,()=>handleUpdateOne(selected.id,selected.availableUpdate.latest,false),'btn primary'),
-            scOk&&selected.previousVersion&&btn('换回 '+selected.previousVersion,()=>handleUpdateOne(selected.id,selected.previousVersion,true)),
-            scOk&&selected.previousVersion&&btn('清理回退记录',()=>handleDismissRollback(selected.id),'link'),
-            scOk&&(['paused','disabled'].includes(selected.status)?btn(selected.status==='disabled'?'启用':'恢复',()=>handleResume(selected.id)):btn('暂停',()=>handlePause(selected.id))),
-            btn('查看诊断',()=>{setDetail(null);handleOpenBrief(selected.id)},'btn','diag')),
+            h('strong',null,tr("当前选择 · ", "Selected · ")+service+(dest.connected?tr("（已连接）", " (connected)"):tr("（未连接）", " (offline)"))),
+            btn(gh.connected?tr("使用已连接的 GitHub", "Use connected GitHub"):tr("连接 GitHub", "Connect GitHub"),()=>disconnect('github'),'btn','cloud'),
+            gh.connected&&btn(tr("退出 GitHub", "Sign out of GitHub"),async()=>{await apiCall('POST','/github/disconnect');await refreshState()},'link'),
+            dest.legacyGithub&&dest.canSave&&btn(tr("将旧 GitHub 授权迁入 Windows 加密保管", "Move legacy GitHub authorization to Windows encrypted storage"),()=>disconnect('migrate')),
+            dest.githubError&&h('p',null,message(dest.githubError)),
+            h('strong',null,'WebDAV · '+(isDav?message(dest.status)||tr("未连接", "Offline"):tr("未选用", "Not selected"))),
+            isDav&&dest.check&&h('div',{className:'decision'},message(dest.check)),
+            ...(dest.accounts||[]).map(a=>h('div',{className:'rec wrap',key:a.id},h('strong',{className:'grow'},a.label+(dest.activeId===a.id?tr(" · 当前", " · Current"):'')),btn(tr("连接", "Connect"),()=>disconnect('resume',a.id),'btn tint'),btn(tr("忘记", "Forget"),()=>{if(window.confirm(tr("仅移除此设备保存的连接？", "Remove the saved connection on this device only?")))disconnect('forget',a.id)},'link'))),
+            h('p',null,tr("连接时只读检查，换机需重新登录。", "Connecting only reads data. Sign in again on new devices.")+(dest.auto?tr("已开启启动后自动连接，不上传或覆盖。", "Auto-connect enabled. Nothing will be uploaded or overwritten."):tr("记住密码和自动连接可在下方设置。", "Set up saved credentials and auto-connect below."))),
+            h('details',{open:!dest.accounts?.length},h('summary',null,tr("添加连接或重新填写密码", "Add a connection or re-enter password")),h('div',{className:'stack'},h('label',null,tr("连接名称（可选）", "Connection name (optional)"),h('input',{className:'dpg-input',value:fields.label,onChange:e=>setFields({...fields,label:e.target.value})})),
+            ...[['url',tr("HTTPS 目录地址", "HTTPS folder URL")],['username',tr("用户名", "Username")],['password',tr("应用密码", "App password")]].map(([k,v])=>h('label',{key:k},v,h('input',{className:'dpg-input',autoComplete:'off',type:k==='password'?'password':'text',value:fields[k],onChange:e=>setFields({...fields,[k]:e.target.value})}))),
+            dest.canSave?h('label',null,h('input',{type:'checkbox',checked:fields.remember,onChange:e=>setFields({...fields,remember:e.target.checked})}),tr(" 在此设备记住登录信息 · Windows 加密", " Remember on this device · Windows encryption")):h('p',null,tr("当前系统仅本次有效", "This session only on this system")),
+            fields.remember&&h('label',null,h('input',{type:'checkbox',checked:fields.auto,onChange:e=>setFields({...fields,auto:e.target.checked})}),tr(" 启动后自动连接", " Connect on startup")),
+            btn(tr("连接 WebDAV", "Connect WebDAV"),()=>disconnect('webdav'),'btn primary','cloud',locked||!fields.url))),
+            isDav&&dest.connected&&btn(tr("验证读写和防覆盖", "Test read/write and overwrite protection"),()=>{if(window.confirm(tr("将在当前目录新建并清理一个临时测试文件，不改备份。继续？", "Create and remove a temporary test file in this folder? Backups will not change.")))disconnect('test')}),
+            isDav&&dest.connected&&btn(tr("断开 WebDAV", "Disconnect WebDAV"),()=>disconnect('disconnect'),'link')),
+          selected&&h('div',{className:'stack'},h('h3',null,names(selected)),h('p',null,selected.id+' · '+selected.version+' · '+(selected.needsApproval?tr("待放行", "Pending"):label[selected.status])),
+            h('div',{className:'rec'},pluginReason(selected)||compactReason(selected)),selected.lastRuntimeError&&h('p',{className:'bad'},selected.lastRuntimeError),
+            selected.declared&&h('p',null,tr("兼容范围：", "Compatibility: ")+shortDeclared(message(selected.declared))),
+            typeof openPackage==='function'&&btn(tr("打开插件页面", "Open plugin page"),()=>{close();openPackage(selected.id)}),
+            scOk&&selected.availableUpdate&&btn(tr("更新至 ", "Update to ")+selected.availableUpdate.latest,()=>handleUpdateOne(selected.id,selected.availableUpdate.latest,false),'btn primary'),
+            scOk&&selected.previousVersion&&btn(tr("换回 ", "Roll back to ")+selected.previousVersion,()=>handleUpdateOne(selected.id,selected.previousVersion,true)),
+            scOk&&selected.previousVersion&&btn(tr("清理回退记录", "Clear rollback record"),()=>handleDismissRollback(selected.id),'link'),
+            scOk&&(['paused','disabled'].includes(selected.status)?btn(selected.status==='disabled'?tr("启用", "Enable"):tr("恢复", "Restore"),()=>handleResume(selected.id)):btn(tr("暂停", "Pause"),()=>handlePause(selected.id))),
+            btn(tr("查看诊断", "Diagnostics"),()=>{setDetail(null);handleOpenBrief(selected.id)},'btn','diag')),
           review?h('div',{className:'stack'},h('div',{className:'rec'},review.msg),
-            h('div',{className:'actions'},btn('上一步',()=>setReview(null)),btn('确认恢复',()=>executeReview(review.params),'btn primary'))):
+            h('div',{className:'actions'},btn(tr("上一步", "Back"),()=>setReview(null)),btn(tr("确认恢复", "Confirm restore"),()=>executeReview(review.params),'btn primary'))):
           h(React.Fragment,null,
           snapDrawer === 'scope' ? h('div', { className: 'dpg-drawer' },
             h('div', { className: 'dpg-row' },
               h('div', null,
-                h('strong', null, '设置要备份的内容'),
-                h('div', { style: { fontSize: '11.5px', opacity: 0.75, marginTop: '2px' } }, '默认排除登录凭据与模型权重，自选目录请先检查是否含有个人信息。')
+                h('strong', null, tr("设置要备份的内容", "What to back up")),
+                h('div', { style: { fontSize: '11.5px', opacity: 0.75, marginTop: '2px' } }, tr("默认排除登录凭据与模型权重，自选目录请先检查是否含有个人信息。", "Credentials and model weights are excluded by default. Check custom folders for personal data."))
               ),
-              h('button', { className: 'dpg-btn sm', onClick: () => setSnapDrawer(null) }, '收起 ✕')
+              h('button', { className: 'dpg-btn sm', onClick: () => setSnapDrawer(null) }, tr("收起 ✕", "Collapse ✕"))
             ),
-            h('div', { className: 'dpg-list' },
-              h('label', { className: 'dpg-list-row', style: { cursor: 'pointer' } },
-                h('div', { style: { display: 'flex', alignItems: 'flex-start', gap: '8px' } },
-                  h('input', {
-                    type: 'checkbox',
-                    checked: snapCfg.includeCore !== false,
-                    disabled: busy,
-                    onChange: e => handleSaveSnapConfig({ ...snapCfg, includeCore: e.target.checked }),
-                    style: { marginTop: '3px' },
-                  }),
-                  h('div', null,
-                    h('div', { style: { fontWeight: 600 } }, '插件与配置（含命令保护规则，不含本机 TUN 网段）'),
-                    h('div', { style: { fontSize: '11.5px', opacity: 0.75 } }, `插件清单、${snapSummary.pausedCount || 0} 个停用状态与加载顺序、cordis.patch.yml、跨版放行与个人技能库 (~/.agents/skills)`)
-                  )
-                ),
-                h('span', { className: 'dpg-badge blue' }, '核心')
-              ),
-              snapCfg.includePluginData&&h('label',{className:'decision'},h('input',{type:'checkbox',checked:!!snapCfg.includeRuntime,disabled:busy,onChange:e=>handleSaveSnapConfig({...snapCfg,includeRuntime:e.target.checked})}),' 同时备份记忆原文与摘要（含个人内容，仅在私有位置使用）。恢复时选 memories.json，重启后由记忆插件重建摘要。'),
-              h('label', { className: 'dpg-list-row', style: { cursor: 'pointer' } },
-                h('div', { style: { display: 'flex', alignItems: 'flex-start', gap: '8px' } },
-                  h('input', {
-                    type: 'checkbox',
-                    checked: snapCfg.includePluginData === true,
-                    disabled: busy,
-                    onChange: e => handleSaveSnapConfig({ ...snapCfg, includePluginData: e.target.checked }),
-                    style: { marginTop: '3px' },
-                  }),
-                  h('div', null,
-                    h('div', { style: { fontWeight: 600 } }, '插件记忆、USER.md 偏好与工作区记录（可选）'),
-                    h('div', { style: { fontSize: '11.5px', opacity: 0.75 } }, '包含 Purge 调优参数、工作区列表（workspace.json）与 Mnemon 长期记忆文档')
-                  )
-                ),
-                h('span', { className: 'dpg-badge green' }, '可选')
-              )
+            h('div',{className:'dpg-list scopeOptions'},
+              scopeOption('includeCore',snapCfg.includeCore!==false,tr("插件与配置（含命令保护规则，不含本机 TUN 网段）", "Plugins and settings (includes command rules, excludes local TUN ranges)"),
+                tr("插件清单、{0} 个停用状态与加载顺序、cordis.patch.yml、跨版放行与个人技能库 (~/.agents/skills)", "Plugin list, {0} disabled entries, load order, cordis.patch.yml, overrides and personal skills (~/.agents/skills)", snapSummary.pausedCount || 0),tr("核心", "Core"),'blue'),
+              scopeOption('includePluginData',snapCfg.includePluginData===true,tr("插件记忆、USER.md 偏好与工作区记录", "Plugin memory, USER.md and workspaces"),
+                tr("Purge 调优参数、工作区列表（workspace.json）和 Mnemon 记忆文档", "Purge tuning, workspace.json and Mnemon memory files"),tr("可选", "Optional"),'green'),
+              snapCfg.includePluginData&&scopeOption('includeRuntime',!!snapCfg.includeRuntime,tr("同时备份记忆原文与摘要", "Include original memories and summaries"),
+                tr("含隐私，仅存到私有位置。恢复时选 memories.json，重启后自动重建摘要。", "Private data: use private storage only. Restore memories.json and restart to rebuild summaries."))
             ),
             h('div', { className: 'dpg-row', style: { marginTop: '2px' } },
               h('div', null,
-                h('strong', null, '自定义本地目录（免写代码，跨电脑自动换路径）'),
-                h('div', { style: { fontSize: '11.5px', opacity: 0.75 } }, '把放在 DSH 目录之外的脚本或本地小插件（如本地模型代理与联网开关）一并同步')
+                h('strong', null, tr("自定义本地目录（免写代码，跨电脑自动换路径）", "Custom folders · Portable paths")),
+                h('div', { style: { fontSize: '11.5px', opacity: 0.75 } }, tr("把放在 DSH 目录之外的脚本或本地小插件（如本地模型代理与联网开关）一并同步", "Include scripts and local plugins outside DSH, such as a model proxy or web toggle."))
               ),
-              h('button', { className: 'dpg-btn sm', onClick: () => { setShowAddRule(v => !v); setDirPreview(null) } }, showAddRule ? '取消添加' : '＋ 添加目录')
+              h('button', { className: 'dpg-btn sm', onClick: () => { setShowAddRule(v => !v); setDirPreview(null) } }, showAddRule ? tr("取消添加", "Cancel") : tr("＋ 添加目录", "＋ Add folder"))
             ),
             (snapCfg.extraPaths || []).length > 0
               ? h('div', { className: 'dpg-list' },
                   (snapCfg.extraPaths || []).map(rule => {
                     const meta = (snapSummary.customRulesMeta || []).find(m => m.id === rule.id)
-                    const modeLabel = rule.mode === 'all-small' ? '全部小文件' : rule.mode === 'custom' ? '自定义后缀' : '仅脚本与配置'
+                    const modeLabel = rule.mode === 'all-small' ? tr("全部小文件", "All small files") : rule.mode === 'custom' ? tr("自定义后缀", "Custom extensions") : tr("仅脚本与配置", "Scripts and settings")
                     return h('div', { key: rule.id, className: 'dpg-list-row' },
                       h('div', { style: { minWidth: 0, flex: 1 } },
                         h('div', { style: { fontWeight: 600 } },
                           rule.name,
                           h('span', { className: 'dpg-badge blue', style: { marginLeft: '6px', fontSize: '10.5px' } }, modeLabel),
                           meta ? h('span', { style: { marginLeft: '8px', fontSize: '11.5px', fontWeight: 400, opacity: 0.75 } },
-                            meta.exists ? `${meta.fileCount} 个文件 (${fmtKB(meta.totalBytes)})` : '⚠ 路径不存在'
+                            meta.exists ? tr("{0} 个文件 ({1})", "{0} files ({1})", meta.fileCount, fmtKB(meta.totalBytes)) : tr("⚠ 路径不存在", "⚠ Path not found")
                           ) : null
                         ),
                         h('div', { style: { fontSize: '11.5px', opacity: 0.7, fontFamily: 'ui-monospace,Consolas,monospace', wordBreak: 'break-all' } }, rule.rootPath),
@@ -1924,31 +2108,31 @@ const cloudArt=`<svg class="cloudart" viewBox="0 0 212 175" aria-hidden="true"><
                               disabled: busy,
                               onChange: e => handleToggleRuleOptional(rule.id, e.target.checked),
                             }),
-                            '新电脑上可能没有此目录（换机默认暂缓）'
+                            tr("新电脑上可能没有此目录（换机默认暂缓）", "May be missing on another device (defer by default)")
                           ),
                           (meta?.linkedBlocks || rule.linkedBlocks || []).length > 0
-                            ? h('span', { style: { opacity: 0.75 } }, `关联设置：${(meta?.linkedBlocks || rule.linkedBlocks).map(k => k.replace(/^(?:id:|insert:|provider:llm-pi-ai\/)/, '')).join('、')}`)
+                            ? h('span', { style: { opacity: 0.75 } }, tr("关联设置：{0}", "Linked settings: {0}", (meta?.linkedBlocks || rule.linkedBlocks).map(k => k.replace(/^(?:id:|insert:|provider:llm-pi-ai\/)/, '')).join(tr('、', ', '))))
                             : null
                         )
                       ),
-                      h('button', { className: 'dpg-btn danger sm', disabled: busy, onClick: () => handleRemoveCustomRule(rule.id) }, '移除')
+                      h('button', { className: 'dpg-btn danger sm', disabled: busy, onClick: () => handleRemoveCustomRule(rule.id) }, tr("移除", "Remove"))
                     )
                   })
                 )
-              : h('div', { style: { fontSize: '12px', opacity: 0.7 } }, '暂未添加自定义目录。点击右上角「＋ 添加目录」即可添加。'),
+              : !showAddRule && h('div', { style: { fontSize: '12px', opacity: 0.7 } }, tr('暂无自定义目录。选择「＋ 添加目录」即可添加。','No custom folders yet. Select ＋ Add folder.')),
             showAddRule ? h('div', { className: 'dpg-card', style: { marginBottom: 0, display: 'flex', flexDirection: 'column', gap: '10px' } },
               h('div', { className: 'dpg-grid-2' },
                 h('div', null,
-                  h('div', { style: { fontSize: '11.5px', opacity: 0.8, marginBottom: '4px' } }, '名称（方便自己识别）'),
-                  h('input', { className: 'dpg-input', placeholder: '例如：本地模型配置与联网开关', value: newRuleName, onChange: e => setNewRuleName(e.target.value) })
+                  h('div', { style: { fontSize: '11.5px', opacity: 0.8, marginBottom: '4px' } }, tr("名称（方便自己识别）", "Name")),
+                  h('input', { className: 'dpg-input', placeholder: tr("例如：本地模型配置与联网开关", "e.g. Model settings and web toggle"), value: newRuleName, onChange: e => setNewRuleName(e.target.value) })
                 ),
                 h('div', null,
-                  h('div', { style: { fontSize: '11.5px', opacity: 0.8, marginBottom: '4px' } }, '本机文件夹或文件路径'),
+                  h('div', { style: { fontSize: '11.5px', opacity: 0.8, marginBottom: '4px' } }, tr("本机文件夹或文件路径", "Local folder or file path")),
                   h('div', { style: { display: 'flex', gap: '6px', alignItems: 'center' } },
                     h('input', {
                       className: 'dpg-input',
                       style: { flex: 1, minWidth: 0 },
-                      placeholder: '点击右侧选择文件夹，或输入路径如 D:\\Uncensored_Models',
+                      placeholder: tr('输入路径', 'Enter path'),
                       value: newRulePath,
                       onChange: e => { setNewRulePath(e.target.value); setDirPreview(null) },
                     }),
@@ -1957,50 +2141,50 @@ const cloudArt=`<svg class="cloudart" viewBox="0 0 212 175" aria-hidden="true"><
                       className: 'dpg-btn sm',
                       disabled: busy,
                       onClick: handlePickNewRuleDir,
-                    }, '选择文件夹')
+                    }, tr("选择文件夹", "Choose folder"))
                   )
                 )
               ),
               h('div', { className: 'dpg-grid-3' },
                 [
-                  { id: 'scripts-config', title: '仅脚本与配置（推荐）', desc: '只收脚本/配置文本，自动跳过大模型与日志' },
-                  { id: 'all-small', title: '全部小文件', desc: '小于 1 MB 的非敏感文本文件全收' },
-                  { id: 'custom', title: '自定义后缀', desc: '手动填写包含与排除项' },
+                  { id: 'scripts-config', title: tr("仅脚本与配置（推荐）", "Scripts and settings (recommended)"), desc: tr("只收脚本/配置文本，自动跳过大模型与日志", "Text scripts and settings only. Skip models and logs.") },
+                  { id: 'all-small', title: tr("全部小文件", "All small files"), desc: tr("小于 1 MB 的非敏感文本文件全收", "All non-sensitive text under 1 MB") },
+                  { id: 'custom', title: tr("自定义后缀", "Custom extensions"), desc: tr("手动填写包含与排除项", "Choose what to include or exclude") },
                 ].map(opt =>
                   h('label', { key: opt.id, className: `dpg-radio-card ${newRuleMode === opt.id ? 'selected' : ''}` },
                     h('input', { type: 'radio', name: 'dpg-rule-mode', checked: newRuleMode === opt.id, onChange: () => { setNewRuleMode(opt.id); setDirPreview(null) }, style: { marginTop: '2px' } }),
                     h('div', null,
                       h('div', { style: { fontWeight: 600 } }, opt.title),
-                      h('div', { style: { fontSize: '11px', opacity: 0.75, marginTop: '2px' } }, opt.desc)
+                      h('div', { style: { fontSize: '11px', color: 'var(--sub)', marginTop: '2px' } }, opt.desc)
                     )
                   )
                 )
               ),
               newRuleMode === 'custom' ? h('div', { className: 'dpg-grid-2' },
                 h('div', null,
-                  h('div', { style: { fontSize: '11.5px', opacity: 0.8, marginBottom: '4px' } }, '仅包含后缀（逗号隔开）'),
+                  h('div', { style: { fontSize: '11.5px', opacity: 0.8, marginBottom: '4px' } }, tr("仅包含后缀（逗号隔开）", "Extensions to include (comma-separated)")),
                   h('input', { className: 'dpg-input', value: newRuleInclude, onChange: e => setNewRuleInclude(e.target.value) })
                 ),
                 h('div', null,
-                  h('div', { style: { fontSize: '11.5px', opacity: 0.8, marginBottom: '4px' } }, '额外排除目录/后缀'),
+                  h('div', { style: { fontSize: '11.5px', opacity: 0.8, marginBottom: '4px' } }, tr("额外排除目录/后缀", "Exclude more folders or extensions")),
                   h('input', { className: 'dpg-input', value: newRuleExclude, onChange: e => setNewRuleExclude(e.target.value) })
                 )
               ) : null,
               dirPreview ? h('div', { style: { fontSize: '12px', padding: '8px 10px', borderRadius: '7px', background: 'rgba(59,130,246,.08)' } },
                 dirPreview.ok
-                  ? `🔍 扫描预览：将备份 ${dirPreview.fileCount} 个文件（${fmtKB(dirPreview.totalBytes)}），自动跳过 ${dirPreview.skippedCount} 个大文件/日志。` +
-                    (dirPreview.sampleFiles?.length ? ` 示例：${dirPreview.sampleFiles.slice(0, 4).map(f => f.rel).join('、')}` : '')
-                  : `⚠ ${dirPreview.error}`
+                  ? tr("🔍 扫描预览：将备份 {0} 个文件（{1}），自动跳过 {2} 个大文件/日志。", "🔍 Preview: {0} files ({1}); skipped {2} large files or logs.", dirPreview.fileCount, fmtKB(dirPreview.totalBytes), dirPreview.skippedCount) +
+                    (dirPreview.sampleFiles?.length ? tr(" 示例：{0}", " Examples: {0}", dirPreview.sampleFiles.slice(0, 4).map(f => f.rel).join(tr('、', ', '))) : '')
+                  : `⚠ ${message(dirPreview.error)}`
               ) : null,
               h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12px', cursor: 'pointer' } },
                 h('input', { type: 'checkbox', checked: newRuleOptional, onChange: e => setNewRuleOptional(e.target.checked) }),
-                '新电脑上可能没有此目录（换机时默认暂缓，以后可按目录单独补回）'
+                tr("新电脑上可能没有此目录（换机时默认暂缓，以后可按目录单独补回）", "May be missing on another device (defer and restore separately later)")
               ),
               h('div', { className: 'dpg-row' },
-                h('button', { className: 'dpg-btn sm', disabled: busy || !newRulePath.trim(), onClick: () => handlePreviewNewDir() }, '预览扫描结果'),
+                h('button', { className: 'dpg-btn sm', disabled: busy || !newRulePath.trim(), onClick: () => handlePreviewNewDir() }, tr("预览扫描结果", "Preview scan")),
                 h('div', { className: 'dpg-actions' },
-                  h('button', { className: 'dpg-btn sm', onClick: () => { setShowAddRule(false); setDirPreview(null) } }, '取消'),
-                  h('button', { className: 'dpg-btn primary sm', disabled: busy || !newRulePath.trim(), onClick: handleAddCustomRule }, '保存目录')
+                  h('button', { className: 'dpg-btn sm', onClick: () => { setShowAddRule(false); setDirPreview(null) } }, tr("取消", "Cancel")),
+                  h('button', { className: 'dpg-btn primary sm', disabled: busy || !newRulePath.trim(), onClick: handleAddCustomRule }, tr("保存目录", "Save folder"))
                 )
               )
             ) : null
@@ -2010,38 +2194,38 @@ const cloudArt=`<svg class="cloudart" viewBox="0 0 212 175" aria-hidden="true"><
           snapDrawer === 'push' ? h('div', { className: 'dpg-drawer' },
             h('div', { className: 'dpg-row' },
               h('div', null,
-                h('strong', null, '推送前确认（1 次原子存档）'),
-                h('div', { style: { fontSize: '11.5px', opacity: 0.75, marginTop: '2px' } }, '使用当前备份位置，仅同步选中范围。未勾选的删除项不会移除。')
+                h('strong', null, tr("推送前确认（1 次原子存档）", "Review upload · One snapshot")),
+                h('div', { style: { fontSize: '11.5px', opacity: 0.75, marginTop: '2px' } }, tr("使用当前备份位置，仅同步选中范围。未勾选的删除项不会移除。", "Only selected items will sync to the current destination. Unchecked deletions will not be applied."))
               ),
-              h('button', { className: 'dpg-btn sm', onClick: () => setSnapDrawer(null) }, '收起 ✕')
+              h('button', { className: 'dpg-btn sm', onClick: () => setSnapDrawer(null) }, tr("收起 ✕", "Collapse ✕"))
             ),
             !pushPreview
-              ? h('div', { style: { fontSize: '12px', opacity: 0.75 } }, '正在扫描待同步文件并执行常见凭据检查…')
+              ? h('div', { style: { fontSize: '12px', opacity: 0.75 } }, tr("正在扫描待同步文件并执行常见凭据检查…", "Scanning files and checking for common credentials…"))
               : [
-                  pushPreview.revision&&h('div',{className:'dpg-card amber'},'来自历史版本 · 将创建新版本，与云端最新不同的文件：',...pushPreview.revision.differences.map(k=>h('p',{key:k},k))),
-                  !!pushPreview.skipped?.length&&h('details',null,h('summary',null,'已跳过 '+pushPreview.skipped.length+' 项 · 查看原因'),...pushPreview.skipped.map((s,i)=>h('p',{key:i},s.path+' · '+s.reason))),
-                  pushPreview.oldGuard?h('div',{className:'dpg-card amber'},'将备份当前旧命令规则，未覆盖 ops_bash。备份不会自动修复规则。'):null,
+                  pushPreview.revision&&h('div',{className:'dpg-card amber'},tr("来自历史版本 · 将创建新版本，与云端最新不同的文件：", "New snapshot from history · Differences from latest cloud version:"),...pushPreview.revision.differences.map(k=>h('p',{key:k},k))),
+                  !!pushPreview.skipped?.length&&h('details',null,h('summary',null,tr("已跳过 ", "Skipped ")+pushPreview.skipped.length+tr(" 项 · 查看原因", " items · See why")),...pushPreview.skipped.map((s,i)=>h('p',{key:i},s.path+' · '+message(s.reason)))),
+                  pushPreview.oldGuard?h('div',{className:'dpg-card amber'},tr("将备份当前旧命令规则，未覆盖 ops_bash。备份不会自动修复规则。", "Legacy command rules do not cover ops_bash. Backing up will not fix them.")):null,
                   pushPreview.blockedBySecrets
                     ? h('div', { key: 'sec-bad', className: 'dpg-card red', style: { marginBottom: 0 } },
-                        h('strong', null, `🚨 已拦截推送：检测到 ${pushPreview.secretFindings.length} 处疑似明文密钥`),
+                        h('strong', null, tr("🚨 已拦截推送：检测到 {0} 处疑似明文密钥", "🚨 Upload blocked: {0} possible plain-text secrets", pushPreview.secretFindings.length)),
                         h('ul', { style: { margin: '6px 0 0', paddingLeft: '18px', fontSize: '11.5px', lineHeight: 1.6 } },
                           pushPreview.secretFindings.slice(0, 10).map((f, idx) =>
-                            h('li', { key: idx }, `${f.path}${f.line ? ` 第 ${f.line} 行` : ''} — ${f.kind}（片段 ${f.excerpt}）`)
+                            h('li', { key: idx }, tr("{0}{1} — {2}（片段 {3}）", "{0}{1} — {2} (excerpt {3})", f.path, f.line ? tr(" 第 {0} 行", " line {0}", f.line) : '', f.kind, f.excerpt))
                           )
                         )
                       )
                     : h('div', { key: 'sec-ok', className: 'dpg-card green', style: { marginBottom: 0, padding: '9px 12px', fontSize: '12px' } },
-                        `🛡 已完成常见凭据检查：已扫描 ${pushPreview.totalFiles} 个文件（共 ${fmtKB(pushPreview.totalBytes)}），未检出明文密钥，本机路径已转为跨机通用格式。`
+                        tr("🛡 已完成常见凭据检查：已扫描 {0} 个文件（共 {1}），未检出明文密钥，本机路径已转为跨机通用格式。", "🛡 Checked {0} files ({1}) for common credentials. No plain-text keys detected. Local paths converted to portable form.", pushPreview.totalFiles, fmtKB(pushPreview.totalBytes))
                       ),
                   h('div', { key: 'diff-box', className: 'dpg-list' },
                     h('div', { className: 'dpg-list-row', style: { fontWeight: 600, fontSize: '12px' } },
-                      h('span', null, `本次变更：${pushPreview.changedFiles.length} 个文件（另有 ${pushPreview.unchangedCount} 个未变文件将直接复用云端缓存）`),
-                      h('span', { style: { opacity: 0.7, fontWeight: 400 } }, `停用插件记录：${pushPreview.pausedPlugins?.length || 0} 个`)
+                      h('span', null, tr("本次变更：{0} 个文件（另有 {1} 个未变文件将直接复用云端缓存）", "{0} files changed ({1} unchanged files reused from cloud)", pushPreview.changedFiles.length, pushPreview.unchangedCount)),
+                      h('span', { style: { opacity: 0.7, fontWeight: 400 } }, tr("停用插件记录：{0} 个", "Disabled plugins: {0}", pushPreview.pausedPlugins?.length || 0))
                     ),
                     ...pushPreview.changedFiles.slice(0, 15).map((f, idx) =>
                       h('div', { key: idx, className: 'dpg-list-row' },
                         h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 } },
-                          h('span', { className: `dpg-badge ${f.kind === 'added' ? 'green' : 'amber'}` }, f.kind === 'added' ? '新增' : '修改'),
+                          h('span', { className: `dpg-badge ${f.kind === 'added' ? 'green' : 'amber'}` }, f.kind === 'added' ? tr("新增", "Added") : tr("修改", "Changed")),
                           h('span', { style: { fontFamily: 'ui-monospace,Consolas,monospace', fontSize: '12px', wordBreak: 'break-all' } }, f.path)
                         ),
                         h('span', { style: { fontSize: '11.5px', opacity: 0.7 } }, fmtKB(f.size))
@@ -2050,10 +2234,10 @@ const cloudArt=`<svg class="cloudart" viewBox="0 0 212 175" aria-hidden="true"><
                   ),
                   ...(pushPreview.cloudDeleted||[]).map(p=>h('label',{key:'recreate:'+p},
                     h('input',{type:'checkbox',checked:!!confirmDeletes['restore:'+p],onChange:e=>setConfirmDeletes(prev=>({...prev,['restore:'+p]:e.target.checked}))}),
-                    '云端已删除，默认只保留本机。勾选后重新上传：'+p)),
+                    tr("云端已删除，默认只保留本机。勾选后重新上传：", "Deleted in cloud. Keep local only unless selected for upload:")+p)),
                   (pushPreview.deletedFiles || []).length > 0
                     ? h('div', { key: 'del-box', className: 'dpg-card amber', style: { marginBottom: 0, display: 'flex', flexDirection: 'column', gap: '6px' } },
-                        h('strong', { style: { fontSize: '12px' } }, `本机已删除 ${pushPreview.deletedFiles.length} 个文件（默认不从云端删除；勾选后才从云端最新备份移除）：`),
+                        h('strong', { style: { fontSize: '12px' } }, tr("本机已删除 {0} 个文件（默认不从云端删除；勾选后才从云端最新备份移除）：", "{0} files deleted locally. Select to remove from the latest cloud backup:", pushPreview.deletedFiles.length)),
                         ...pushPreview.deletedFiles.map(df =>
                           h('label', { key: df.path, style: { display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px', cursor: 'pointer' } },
                             h('input', {
@@ -2061,7 +2245,7 @@ const cloudArt=`<svg class="cloudart" viewBox="0 0 212 175" aria-hidden="true"><
                               checked: Boolean(confirmDeletes[df.path]),
                               onChange: e => setConfirmDeletes(prev => ({ ...prev, [df.path]: e.target.checked })),
                             }),
-                            h('span', { className: 'dpg-badge red' }, '删除'),
+                            h('span', { className: 'dpg-badge red' }, tr("删除", "Delete")),
                             h('span', { style: { fontFamily: 'ui-monospace,Consolas,monospace', wordBreak: 'break-all' } }, df.path)
                           )
                         )
@@ -2071,7 +2255,7 @@ const cloudArt=`<svg class="cloudart" viewBox="0 0 212 175" aria-hidden="true"><
                     h('input', {
                       className: 'dpg-input',
                       style: { flex: 1, minWidth: '220px' },
-                      placeholder: '可选：给这次存档写句备注（如：清理冗余插件并开启工具箱模式）',
+                      placeholder: tr("可选：给这次存档写句备注（如：清理冗余插件并开启工具箱模式）", "Optional note for this snapshot"),
                       value: pushNote,
                       onChange: e => setPushNote(e.target.value),
                     }),
@@ -2079,7 +2263,7 @@ const cloudArt=`<svg class="cloudart" viewBox="0 0 212 175" aria-hidden="true"><
                       className: 'dpg-btn primary',
                       disabled: busy || pushPreview.blockedBySecrets || pushPreview.overSizeLimit,
                       onClick: handleSnapshotPush,
-                    }, busy ? '正在原子推送…' : '确认推送')
+                    }, busy ? tr("正在原子推送…", "Uploading snapshot…") : tr("确认推送", "Confirm upload"))
                   ),
                 ]
           ) : null,
@@ -2088,8 +2272,8 @@ const cloudArt=`<svg class="cloudart" viewBox="0 0 212 175" aria-hidden="true"><
           snapDrawer === 'pull' ? h('div', { className: 'dpg-drawer' },
             h('div', { className: 'dpg-row' },
               h('div', null,
-                h('strong', null,pullPreview?.offline?'本地包已校验 · 下方“云端”指此包':'从云端恢复工作台'),
-                h('div', { style: { fontSize: '11.5px', opacity: 0.75, marginTop: '2px' } }, '写前自动在本机留底备份；cordis.patch.yml 按插件块合并，未选冲突保留本机')
+                h('strong', null,pullPreview?.offline?tr("本地包已校验 · 下方“云端”指此包", "Local archive verified · “Cloud” below refers to this archive"):tr("从云端恢复工作台", "Restore from cloud")),
+                h('div', { style: { fontSize: '11.5px', opacity: 0.75, marginTop: '2px' } }, tr("写前自动在本机留底备份；cordis.patch.yml 按插件块合并，未选冲突保留本机", "Local copies are saved first. cordis.patch.yml is merged by plugin. Unselected conflicts keep local settings."))
               ),
               h('div', { className: 'dpg-actions' },
                 pullHistory.length > 0
@@ -2102,44 +2286,45 @@ const cloudArt=`<svg class="cloudart" viewBox="0 0 212 175" aria-hidden="true"><
                     },
                       pullHistory.map((c, idx) =>
                         h('option', { key: c.sha, value: c.sha },
-                          `${idx === 0 ? '最新' : '历史'} #${c.shortSha} · ${c.date ? new Date(c.date).toLocaleString() : ''}${c.message ? ` · ${c.message.slice(0, 26)}` : ''}`
+                          `${idx === 0 ? tr("最新", "Latest") : tr("历史", "History")} #${c.shortSha} · ${c.date ? new Date(c.date).toLocaleString(language==='en'?'en-US':'zh-CN') : ''}${c.message ? ` · ${c.message.slice(0, 26)}` : ''}`
                         )
                       )
                     )
                   : null,
-                h('button', { className: 'dpg-btn sm', onClick: () => setSnapDrawer(null) }, '收起 ✕')
+                h('button', { className: 'dpg-btn sm', onClick: () => setSnapDrawer(null) }, tr("收起 ✕", "Collapse ✕"))
               )
             ),
             !pullPreview
               ? h('div', { style: { fontSize: '12px', opacity: 0.78 } },
-                  busy ? '正在读取云端备份…' : '尚未拉取到新版环境快照（若仓库中只有旧版 plugins.md，可用下方「📄 清单查看 / 导出」或先在旧电脑推送一次新版快照）。'
+                  busy ? tr("正在读取云端备份…", "Reading cloud backup…") : tr("尚未拉取到新版环境快照（若仓库中只有旧版 plugins.md，可用下方「📄 清单查看 / 导出」或先在旧电脑推送一次新版快照）。", "No current snapshot. For a legacy plugins.md use View / export list or upload a new snapshot from your old computer.")
                 )
               : [
                   h('div', { key: 'p-sum', style: { fontSize: '12px', opacity: 0.88 } },
-                    `存档 #${pullPreview.shortSha}（DSH ${pullPreview.remoteMeta?.dshVersion || '?'}）：` +
-                    `待补装插件 ${pullPreview.missingPlugins?.length || 0} 个 · ` +
-                    `停用插件 ${pullPreview.pausedPlugins?.length || 0} 个 · ` +
-                    `预计合并配置块 ${pullPreview.patchAutoMergedCount || 0} 处 · ` +
-                    `配置冲突 ${pullPreview.patchConflicts?.length || 0} 处 · 文件选择 ${pullPreview.fileChoices?.length||0} 项`
+                    tr("存档 #{0}（DSH {1}）：", "Snapshot #{0} (DSH {1}): ", pullPreview.shortSha, pullPreview.remoteMeta?.dshVersion || '?') +
+                    tr("待补装插件 {0} 个 · ", "Missing: {0} · ", pullPreview.missingPlugins?.length || 0) +
+                    tr("停用插件 {0} 个 · ", "Disabled: {0} · ", pullPreview.pausedPlugins?.length || 0) +
+                    tr("预计合并配置块 {0} 处 · ", "Settings to merge: {0} · ", pullPreview.patchAutoMergedCount || 0) +
+                    tr("配置冲突 {0} 处 · 文件选择 {1} 项", "Conflicts: {0} · File choices: {1}", pullPreview.patchConflicts?.length || 0, pullPreview.fileChoices?.length||0)
                   ),
-                  h('div',{className:'dpg-card amber',key:'tun-info'},pullPreview.machineNotice),
-pullPreview.deferredPatchBlocks?.length?h('div',{className:'dpg-card amber',key:'deferred-rows'},'以下设置依赖本机尚未选择的目录，本次不会恢复（云端备份保留，以后可单独补回）：'+pullPreview.deferredPatchBlocks.join('、')):null,
+                  h('div',{className:'dpg-card amber',key:'tun-info'},pullPreview.machineNotice&&tr(pullPreview.machineNotice,
+                    'New device: TUN ranges are not migrated. Proxy-assigned addresses can make public sites appear private, so DSH may fail to read pages that open in a browser. Check fake-ip-range in your proxy and configure the extra allowed ranges in Free Search → Fetch and performance → Web fetching on this device. Otherwise leave blank.')),
+pullPreview.deferredPatchBlocks?.length?h('div',{className:'dpg-card amber',key:'deferred-rows'},tr("以下设置依赖本机尚未选择的目录，本次不会恢复（云端备份保留，以后可单独补回）：", "These settings need unselected folders. Skipping now; restore separately later:")+pullPreview.deferredPatchBlocks.join(tr('、', ', '))):null,
                   ...(!onlyDirectoryId?pullPreview.versionIssues||[]:[]).map(v=>h('div',{className:'dpg-card amber',key:'version:'+v.name},
-                    v.name+'：'+v.reason+'；本机 '+v.local+' / 存档 '+v.cloud+'。',
+                    v.name+tr('：', ': ')+message(v.reason)+tr("；本机 ", "; local ")+v.local+tr(" / 存档 ", " / backup ")+v.cloud+tr('。', '.'),
                     ...['local','strict'].map(choice=>h('label',{key:choice},
                       h('input',{type:'radio',name:'version-'+v.name,disabled:choice==='strict'&&!v.canReplace,
                         checked:versionChoices[v.name]===choice,onChange:()=>{
                           setVersionChoices(prev=>({...prev,[v.name]:choice}))
                           if(choice==='strict')setConflictChoices(prev=>({...prev,['snapshot/profile/package.json']:'remote'}))
-                        }}),choice==='local'?'保留本机版本':v.canReplace?'严格使用备份版本（可能降级）':'此来源请先手动核对')))),
+                        }}),choice==='local'?tr("保留本机版本", "Keep local version"):v.canReplace?tr("严格使用备份版本（可能降级）", "Match backup exactly (may downgrade)"):tr("此来源请先手动核对", "Review source manually first"))))),
                   !onlyDirectoryId&&(pullPreview.versionIssues||[]).length?h('button',{className:'dpg-btn sm',onClick:()=>{
                     setVersionChoices({});setConflictChoices(prev=>({...prev,['snapshot/profile/package.json']:'skip'}))
-                  }},'跳过插件清单，只恢复其他项目'):null,
-                  ...(pullPreview.linkPlugins||[]).map(v=>h('div',{key:'link:'+v.name},v.name+' · 本地插件（留空暂缓，填写可信插件目录后先试装）',
-                    h('input',{className:'dpg-input',placeholder:'含 package.json 的本机目录',value:linkDirs[v.name]||'',onChange:e=>setLinkDirs({...linkDirs,[v.name]:e.target.value})}))),
-                  pullPreview.oldGuard?h('div',{className:'dpg-card amber'},'存档中仍是旧命令规则，建议保留本机并核对 ops_bash。'):null,
+                  }},tr("跳过插件清单，只恢复其他项目", "Skip plugin list and restore other items only")):null,
+                  ...(pullPreview.linkPlugins||[]).map(v=>h('div',{key:'link:'+v.name},v.name+tr(" · 本地插件（留空暂缓，填写可信插件目录后先试装）", " · Local plugin (leave blank to defer, or test a trusted folder first)"),
+                    h('input',{className:'dpg-input',placeholder:tr("含 package.json 的本机目录", "Local folder with package.json"),value:linkDirs[v.name]||'',onChange:e=>setLinkDirs({...linkDirs,[v.name]:e.target.value})}))),
+                  pullPreview.oldGuard?h('div',{className:'dpg-card amber'},tr("存档中仍是旧命令规则，建议保留本机并核对 ops_bash。", "Legacy command rules in backup. Keep local rules and check ops_bash.")):null,
                   (pullPreview.optionalDirectories || []).length > 0 ? h('div', { key: 'only-dir', style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', fontSize: '12px' } },
-                    h('strong', null, '恢复范围：'),
+                    h('strong', null, tr("恢复范围：", "Restore scope: ")),
                     h('select', {
                       className: 'dpg-input',
                       style: { width: 'auto', padding: '4px 8px', fontSize: '12px' },
@@ -2156,52 +2341,52 @@ pullPreview.deferredPatchBlocks?.length?h('div',{className:'dpg-card amber',key:
                         }
                       },
                     },
-                      h('option', { value: '' }, '完整恢复（全部已选模块）'),
+                      h('option', { value: '' }, tr("完整恢复（全部已选模块）", "Full restore (selected modules)")),
                       ...(pullPreview.optionalDirectories || []).map(d =>
-                        h('option', { key: d.id, value: d.id }, `仅按目录补回：${d.name}（只恢复该目录及关联设置）`)
+                        h('option', { key: d.id, value: d.id }, tr("仅按目录补回：{0}（只恢复该目录及关联设置）", "Folder only: {0} and its linked settings", d.name))
                       )
                     )
                   ) : null,
                   (pullPreview.unpinnedPlugins || []).length > 0 ? h('div', { key: 'unpinned-box', className: 'dpg-card amber', style: { marginBottom: 0, display: 'flex', flexDirection: 'column', gap: '6px' } },
-                    h('strong', { style: { fontSize: '12px' } }, `以下 ${pullPreview.unpinnedPlugins.length} 个链接插件在旧备份中未锁定精确版本（默认跳过）：`),
+                    h('strong', { style: { fontSize: '12px' } }, tr("以下 {0} 个链接插件在旧备份中未锁定精确版本（默认跳过）：", "Older backup has no exact versions for {0} linked plugins. Skipped by default:", pullPreview.unpinnedPlugins.length)),
                     ...pullPreview.unpinnedPlugins.map(u =>
                       h('div', { key: u.name, style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap', fontSize: '12px' } },
                         h('span', { style: { fontWeight: 600 } }, `${u.name} (${u.declaredVersion})`),
                         h('div', { style: { display: 'flex', gap: '12px' } },
                           h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '4px', cursor: 'pointer' } },
                             h('input', { type: 'radio', name: `unpin-${u.name}`, checked: (unpinnedChoices[u.name] || 'skip') === 'skip', onChange: () => setUnpinnedChoices(prev => ({ ...prev, [u.name]: 'skip' })) }),
-                            '跳过此插件'
+                            tr("跳过此插件", "Skip plugin")
                           ),
                           h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '4px', cursor: 'pointer' } },
                             h('input', { type: 'radio', name: `unpin-${u.name}`, checked: unpinnedChoices[u.name] === 'latest', onChange: () => setUnpinnedChoices(prev => ({ ...prev, [u.name]: 'latest' })) }),
-                            '安装最新版'
+                            tr("安装最新版", "Install latest")
                           )
                         )
                       )
                     )
                   ) : null,
                   stats&&!onlyDirectoryId&&h('div',{className:'decision',key:'order'},
-                    h('strong',null,'插件启停与加载顺序'),
-                    h('p',null,'本机停用 '+stats.localDisabled+' 个 · 备份停用 '+stats.remoteDisabled+' 个'+(stats.reordered?' · 顺序不同':'')),
-                    stats.enable.length>0&&h('p',null,'云端启用：'+stats.enable.join('、')),
-                    stats.disable.length>0&&h('p',null,'云端停用：'+stats.disable.join('、')),
-                    stats.reordered&&h('details',null,h('summary',null,'比较顺序'),h('p',null,'本机：'+stats.localOrder.join(' → ')),h('p',null,'云端：'+stats.remoteOrder.join(' → ')))),
-                  pullPreview.sourcePlatform!==pullPreview.targetPlatform&&h('div',{className:'decision',key:'platform'},'系统不同：'+pullPreview.sourcePlatform+' → '+pullPreview.targetPlatform+'。请重新选择本机目录，确认模型和工具已经安装。'),
+                    h('strong',null,tr("插件启停与加载顺序", "Plugin states and load order")),
+                    h('p',null,tr("本机停用 ", "Disabled locally: ")+stats.localDisabled+tr(" 个 · 备份停用 ", " · In backup: ")+stats.remoteDisabled+tr(" 个", "")+(stats.reordered?tr(" · 顺序不同", " · Different order"):'')),
+                    stats.enable.length>0&&h('p',null,tr("云端启用：", "Enabled in cloud: ")+stats.enable.join(tr('、', ', '))),
+                    stats.disable.length>0&&h('p',null,tr("云端停用：", "Disabled in cloud: ")+stats.disable.join(tr('、', ', '))),
+                    stats.reordered&&h('details',null,h('summary',null,tr("比较顺序", "Compare order")),h('p',null,tr("本机：", "Local: ")+stats.localOrder.join(' → ')),h('p',null,tr("云端：", "Cloud: ")+stats.remoteOrder.join(' → ')))),
+                  pullPreview.sourcePlatform!==pullPreview.targetPlatform&&h('div',{className:'decision',key:'platform'},tr("系统不同：", "Different OS: ")+pullPreview.sourcePlatform+' → '+pullPreview.targetPlatform+tr("。请重新选择本机目录，确认模型和工具已经安装。", ". Choose local folders again and confirm models and tools are installed.")),
                   !onlyDirectoryId&&pullPreview.hasDeferredModels&&h('div',{key:'m-choice',className:'decision'},
-                    h('strong',null,'本地模型'),
-                    h('p',null,'未安装时可暂缓，已有入口保持不变。以后可在恢复范围中单独补回。'),
+                    h('strong',null,tr("本地模型", "Local models")),
+                    h('p',null,tr("未安装时可暂缓，已有入口保持不变。以后可在恢复范围中单独补回。", "Defer if not installed. Existing entries stay unchanged. Restore separately later.")),
                     h('label',null,h('input',{type:'radio',name:'modelPlan',checked:!Object.hasOwn(customPathMap,'uncensored-models'),
-                      onChange:()=>setCustomPathMap(prev=>{const next={...prev};delete next['uncensored-models'];return next})}),' 以后再安装'),
+                      onChange:()=>setCustomPathMap(prev=>{const next={...prev};delete next['uncensored-models'];return next})}),tr(" 以后再安装", " Install later")),
                     h('label',null,h('input',{type:'radio',name:'modelPlan',checked:Object.hasOwn(customPathMap,'uncensored-models'),
-                      onChange:()=>setCustomPathMap(prev=>({...prev,'uncensored-models':pullPreview.customMappings.find(r=>r.id==='uncensored-models')?.suggestedPath||''}))}),' 选择目录与文件')),
-                  h('div',{key:'sync-tip',className:'sub'},'暂不处理：两边都不改。保留本机：下次可用本机版本备份。使用云端：先留底，再覆盖所选内容。'),
+                      onChange:()=>setCustomPathMap(prev=>({...prev,'uncensored-models':pullPreview.customMappings.find(r=>r.id==='uncensored-models')?.suggestedPath||''}))}),tr(" 选择目录与文件", " Choose folder and files"))),
+                  h('div',{key:'sync-tip',className:'sub'},tr("暂不处理：两边都不改。保留本机：下次可用本机版本备份。使用云端：先留底，再覆盖所选内容。", "Defer: leave both unchanged. Keep local: back up this version next time. Use cloud: save a local copy before replacing the selection.")),
                   !onlyDirectoryId&&choices.length>0&&h('button',{key:'files-only',className:'dpg-btn sm',onClick:()=>{
                     setLinkDirs({});setCustomPathMap({});setVersionChoices({});setConflictChoices(Object.fromEntries([...choices.map(x=>[x.key,'skip']),['snapshot/profile/cordis.patch.yml','skip']]))
-                  }},'全部暂缓，改为逐项选择'),
+                  }},tr("全部暂缓，改为逐项选择", "Defer all and choose individually")),
                   choices.length > 0
                     ? h('div', { key: 'p-cf', className: 'dpg-card amber', style: { marginBottom: 0, display: 'flex', flexDirection: 'column', gap: '8px' } },
                         h('div', { className: 'dpg-row' },
-                          h('strong', { style: { fontSize: '12px' } }, '选择要恢复的内容'),
+                          h('strong', { style: { fontSize: '12px' } }, tr("选择要恢复的内容", "Select items to restore")),
                           h('div', { className: 'dpg-actions' },
                             h('button', {
                               type: 'button',
@@ -2216,7 +2401,7 @@ pullPreview.deferredPatchBlocks?.length?h('div',{className:'dpg-card amber',key:
                                   return next
                                 })
                               },
-                            }, '全选云端（不删除）'),
+                            }, tr("全选云端（不删除）", "Use all cloud (no deletes)")),
                             h('button', {
                               type: 'button',
                               className: 'dpg-btn sm',
@@ -2228,16 +2413,16 @@ pullPreview.deferredPatchBlocks?.length?h('div',{className:'dpg-card amber',key:
                                   return next
                                 })
                               },
-                            }, '全部保留本机')
+                            }, tr("全部保留本机", "Keep all local"))
                           )
                         ),
                         ...choices.map(cf =>
                           h('div', { key:cf.key,title:cf.key,className:'decision' },
-                            cf.compare&&h('p',{className:'sub'},'上次 '+cf.compare.base+' ｜ 本机 '+cf.compare.local+' ｜ 备份 '+cf.compare.incoming),
-                            h('div', { style: { fontWeight: 600, marginBottom: '4px' } }, `${choiceNames[cf.key]||cf.label.replace('snapshot/plugin-data/mnemon/documents/','记忆文档 · ').replace('snapshot/custom/uncensored-models/','模型目录 · ')}${cf.kind === 'remote-deleted' ? '（云端已删除）' : ''}`),
+                            cf.compare&&h('p',{className:'sub'},tr("上次 ", "Previous ")+message(cf.compare.base)+tr(" ｜ 本机 ", " · Local ")+message(cf.compare.local)+tr(" ｜ 备份 ", " · Backup ")+message(cf.compare.incoming)),
+                            h('div', { style: { fontWeight: 600, marginBottom: '4px' } }, `${choiceNames[cf.key]||cf.label.replace(/（原位置相同，换目录可补回）$/,tr('（原位置相同，换目录可补回）',' (same location; restore elsewhere)')).replace(/（仅本机改动）$/,tr('（仅本机改动）',' (local changes only)')).replace('snapshot/plugin-data/mnemon/documents/',tr("记忆文档 · ", "Memory · ")).replace('snapshot/custom/uncensored-models/',tr("模型目录 · ", "Model folder · "))}${cf.kind === 'remote-deleted' ? tr("（云端已删除）", " (deleted in cloud)") : ''}`),
                             h('div', { style: { display: 'flex', gap: '14px', flexWrap: 'wrap' } },
                               h('label',null,h('input',{type:'radio',name:'cf-'+cf.key,checked:!conflictChoices[cf.key]||conflictChoices[cf.key]==='skip',
-                                onChange:()=>setConflictChoices(prev=>({...prev,[cf.key]:'skip'}))}),'暂不处理'),
+                                onChange:()=>setConflictChoices(prev=>({...prev,[cf.key]:'skip'}))}),tr("暂不处理", "Defer")),
                               h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '5px', cursor: 'pointer' } },
                                 h('input', {
                                   type: 'radio',
@@ -2245,7 +2430,7 @@ pullPreview.deferredPatchBlocks?.length?h('div',{className:'dpg-card amber',key:
                                   checked: conflictChoices[cf.key] === 'local',
                                   onChange: () => setConflictChoices(prev => ({ ...prev, [cf.key]: 'local' })),
                                 }),
-                                '保留本机'
+                                tr("保留本机", "Keep local")
                               ),
                               cf.kind === 'remote-deleted'
                                 ? h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '5px', cursor: 'pointer' } },
@@ -2255,7 +2440,7 @@ pullPreview.deferredPatchBlocks?.length?h('div',{className:'dpg-card amber',key:
                                       checked: conflictChoices[cf.key] === 'delete',
                                       onChange: () => setConflictChoices(prev => ({ ...prev, [cf.key]: 'delete' })),
                                     }),
-                                    '同步删除（先留底再删）'
+                                    tr("同步删除（先留底再删）", "Delete after saving a copy")
                                   )
                                 : h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '5px', cursor: 'pointer' } },
                                     h('input', {
@@ -2264,7 +2449,7 @@ pullPreview.deferredPatchBlocks?.length?h('div',{className:'dpg-card amber',key:
                                       checked: conflictChoices[cf.key] === 'remote',
                                       onChange: () => setConflictChoices(prev => ({ ...prev, [cf.key]: 'remote' })),
                                     }),
-                                    '使用云端'
+                                    tr("使用云端", "Use cloud")
                                   )
                             )
                           )
@@ -2289,13 +2474,13 @@ pullPreview.deferredPatchBlocks?.length?h('div',{className:'dpg-card amber',key:
                                   })
                                 },
                               }),
-                              `${m.name} (${m.fileCount} 文件)`
+                              tr("{0} ({1} 文件)", "{0} ({1} files)", m.name, m.fileCount)
                             ),
                             h('div', { style: { display: 'flex', gap: '6px', alignItems: 'center', flex: 1, maxWidth: '420px', minWidth: '220px' } },
                               h('input', {
                                 className: 'dpg-input',
                                 style: { flex: 1, minWidth: 0, fontFamily: 'ui-monospace,Consolas,monospace', fontSize: '11.5px' },
-                                placeholder: '留空则跳过该目录',
+                                placeholder: tr("留空则跳过该目录", "Leave blank to skip"),
                                 value: customPathMap[m.id] || '',
                                 onChange: e => setCustomPathMap(prev => ({ ...prev, [m.id]: e.target.value })),
                               }),
@@ -2304,7 +2489,7 @@ pullPreview.deferredPatchBlocks?.length?h('div',{className:'dpg-card amber',key:
                                 className: 'dpg-btn sm',
                                 disabled: busy,
                                 onClick: () => handlePickRestoreTargetDir(m.id, customPathMap[m.id] || m.suggestedPath || ''),
-                              }, '浏览')
+                              }, tr("浏览", "Browse"))
                             )
                           )
                         )
@@ -2312,9 +2497,9 @@ pullPreview.deferredPatchBlocks?.length?h('div',{className:'dpg-card amber',key:
                     : null,
                   snapRestoreJob
                     ? h('div', { key: 'p-prog', style: { display: 'flex', flexDirection: 'column', gap: '8px' } },
-                        h('div', { style: { fontSize: '12px', fontWeight: 600 } }, snapRestoreJob.running ? snapRestoreJob.stepLabel : (snapRestoreJob.summary || '恢复结束')),
+                        h('div', { style: { fontSize: '12px', fontWeight: 600 } }, snapRestoreJob.running ? message(snapRestoreJob.stepLabel) : (message(snapRestoreJob.summary) || tr("恢复结束", "Restore finished"))),
                         h('div', { className: 'dpg-steps' },
-                          ['① 本机留底', '② 补装缺失插件', '③ 还原启停与设置', '④ 兼容体检放行'].map((lbl, idx) =>
+                          [tr("① 本机留底", "① Save local copy"), tr("② 补装缺失插件", "② Install missing plugins"), tr("③ 还原启停与设置", "③ Restore states and settings"), tr("④ 兼容体检放行", "④ Check compatibility")].map((lbl, idx) =>
                             h('div', { key: idx, className: `dpg-step ${snapRestoreJob.step > idx + 1 || (!snapRestoreJob.running && !snapRestoreJob.error && snapRestoreJob.step >= idx + 1) ? 'done' : ''}` }, lbl)
                           )
                         )
@@ -2326,15 +2511,15 @@ pullPreview.deferredPatchBlocks?.length?h('div',{className:'dpg-card amber',key:
                       onClick: async () => {
                         const cmd = snapRestoreJob?.backupId&&snapRestoreJob.rescueCommand || pullPreview.rescueCommand || snapSummary.rescueCommand || 'node ~/.dsh/plugin-guard/rescue.mjs'
                         await copyToClipboard(cmd)
-                        setNotice((snapRestoreJob?.backupId?'已指定本次留底，退出 DSH 后执行：':'只列出留底，不修改文件：')+cmd)
+                        setNotice((snapRestoreJob?.backupId?tr("已指定本次留底，退出 DSH 后执行：", "This backup is selected. Run after exiting DSH:"):tr("只列出留底，不修改文件：", "List copies only, without changing files:"))+cmd)
                       },
-                    }, snapRestoreJob?.backupId?'复制本次自救命令':'复制离线查看命令'),
+                    }, snapRestoreJob?.backupId?tr("复制本次自救命令", "Copy recovery command"):tr("复制离线查看命令", "Copy list command")),
                     h('div', { className: 'dpg-actions' },
                       h('button', {
                         className: 'dpg-btn primary',
                         disabled: busy || snapRestoreJob?.running || !scOk,
                         onClick: handleSnapshotRestore,
-                      }, snapRestoreJob?.running ? '正在执行恢复…' : '核对结果 →')
+                      }, snapRestoreJob?.running ? tr("正在执行恢复…", "Restoring…") : tr("核对结果 →", "Review results →"))
                     )
                   ),
                 ]
@@ -2342,24 +2527,24 @@ pullPreview.deferredPatchBlocks?.length?h('div',{className:'dpg-card amber',key:
                   // 折叠操作面板：GitHub 双方式授权 / plugins.md / 即时安装指定新版 / AI 简报
         panel === 'github' ? h('div', { className: 'dpg-card' },
           h('div', { className: 'dpg-row', style: { marginBottom: '10px' } },
-            h('strong', null, '授权登录你的 GitHub 账号（选择任意一种方式）'),
+            h('strong', null, tr("授权登录你的 GitHub 账号（选择任意一种方式）", "Authorize GitHub access")),
             h('div', { className: 'dpg-actions' },
               h('button', {
                 className: `dpg-kpi ${ghMode === 'browser' ? 'active' : ''}`,
                 onClick: () => setGhMode('browser'),
-              }, '🌐 跳转浏览器登录授权'),
+              }, tr("🌐 跳转浏览器登录授权", "🌐 Sign in via browser")),
               h('button', {
                 className: `dpg-kpi ${ghMode === 'token' ? 'active' : ''}`,
                 onClick: () => setGhMode('token'),
-              }, '🔑 粘贴授权令牌 (Token)')
+              }, tr("🔑 粘贴授权令牌 (Token)", "🔑 Paste token"))
             )
           ),
           h('div', { style: { marginBottom: '10px' } },
-            h('div', { style: { fontSize: '11.5px', opacity: 0.75, marginBottom: '4px' } }, '目标私有仓库名（仅自己可见，不存在会自动创建）：'),
+            h('div', { style: { fontSize: '11.5px', opacity: 0.75, marginBottom: '4px' } }, tr("目标私有仓库名（仅自己可见，不存在会自动创建）：", "Private repository name (created if missing):")),
             h('input', {
               className: 'dpg-input',
               style: { maxWidth: '300px' },
-              placeholder: '默认 dsh-plugin-config',
+              placeholder: tr("默认 dsh-plugin-config", "Default: dsh-plugin-config"),
               value: ghRepo,
               onChange: e => setGhRepo(e.target.value),
             })
@@ -2369,19 +2554,19 @@ pullPreview.deferredPatchBlocks?.length?h('div',{className:'dpg-card amber',key:
                 !deviceFlow
                   ? h('div', null,
                       h('div', { style: { fontSize: '12px', opacity: 0.85, marginBottom: '10px' } },
-                        '通过 GitHub 官方网页完成安全授权（无需安装 Git，Windows / macOS / Linux 通用）。点击后会先显示你的 8 位一次性授权码与操作指引。'
+                        tr("通过 GitHub 官方网页完成安全授权（无需安装 Git，Windows / macOS / Linux 通用）。点击后会先显示你的 8 位一次性授权码与操作指引。", "Authorize on GitHub without installing Git. Works on Windows, macOS and Linux. Request a single-use code for instructions.")
                       ),
                       h('div', { className: 'dpg-actions' },
                         h('button', {
                           className: 'dpg-btn primary',
                           disabled: busy,
                           onClick: handleStartDeviceFlow,
-                        }, busy ? '正在向 GitHub 获取授权码…' : '🌐 获取授权码并登录 GitHub'),
-                        h('button', { className: 'dpg-btn sm', onClick: () => setPanel(null) }, '取消')
+                        }, busy ? tr("正在向 GitHub 获取授权码…", "Requesting GitHub code…") : tr("🌐 获取授权码并登录 GitHub", "🌐 Get code and sign in")),
+                        h('button', { className: 'dpg-btn sm', onClick: () => setPanel(null) }, tr("取消", "Cancel"))
                       )
                     )
                   : h('div', { className: 'dpg-card amber', style: { marginBottom: 0 } },
-                      h('div', { style: { fontSize: '12.5px', fontWeight: 700, marginBottom: '8px' } }, '只需两步即可完成 GitHub 授权：'),
+                      h('div', { style: { fontSize: '12.5px', fontWeight: 700, marginBottom: '8px' } }, tr("只需两步即可完成 GitHub 授权：", "Authorize GitHub in two steps:")),
                       h('div', {
                         style: {
                           display: 'flex',
@@ -2396,7 +2581,7 @@ pullPreview.deferredPatchBlocks?.length?h('div',{className:'dpg-card amber',key:
                         },
                       },
                         h('div', null,
-                          h('div', { style: { fontSize: '11.5px', opacity: 0.78, marginBottom: '3px' } }, '第 1 步 · 本次 8 位一次性授权码（已自动复制）：'),
+                          h('div', { style: { fontSize: '11.5px', opacity: 0.78, marginBottom: '3px' } }, tr("第 1 步 · 本次 8 位一次性授权码（已自动复制）：", "Step 1 · Single-use code (copied):")),
                           h('div', {
                             style: {
                               fontSize: '22px',
@@ -2410,81 +2595,81 @@ pullPreview.deferredPatchBlocks?.length?h('div',{className:'dpg-card amber',key:
                           className: 'dpg-btn primary',
                           style: { padding: '8px 14px', fontSize: '12.5px' },
                           onClick: handleCopyAndOpenDevice,
-                        }, deviceOpened ? '📋 再次复制并打开 GitHub 页面 ↗' : '📋 复制授权码并打开 GitHub 授权页 ↗')
+                        }, deviceOpened ? tr("📋 再次复制并打开 GitHub 页面 ↗", "📋 Copy again and open GitHub ↗") : tr("📋 复制授权码并打开 GitHub 授权页 ↗", "📋 Copy code and open GitHub ↗"))
                       ),
                       h('div', { style: { fontSize: '12px', lineHeight: 1.65, opacity: 0.9, marginBottom: '10px' } },
-                        h('strong', null, '第 2 步 · 去浏览器粘贴确认：'),
-                        '在打开的 GitHub 页面输入框里直接按 ',
+                        h('strong', null, tr("第 2 步 · 去浏览器粘贴确认：", "Step 2 · Paste and confirm in browser:")),
+                        tr("在打开的 GitHub 页面输入框里直接按 ", "On GitHub, press "),
                         h('strong', null, 'Ctrl + V'),
-                        '（Mac 按 ',
+                        tr("（Mac 按 ", " (Mac: "),
                         h('strong', null, '⌘ + V'),
-                        '）粘贴上面这串码 → 点 ',
+                        tr("）粘贴上面这串码 → 点 ", ") to paste the code → select "),
                         h('strong', null, 'Continue'),
-                        ' → 点绿色 ',
+                        tr(" → 点绿色 ", " → select the green "),
                         h('strong', null, 'Authorize DSH Plugin Guard'),
-                        ' 即可。授权后这里会自动刷新完成绑定，不需要再手动操作。'
+                        tr(" 即可。授权后这里会自动刷新完成绑定，不需要再手动操作。", " button. This page refreshes automatically after authorization.")
                       ),
                       h('div', { className: 'dpg-row' },
                         h('span', { style: { fontSize: '12px', opacity: 0.85 } },
                           deviceOpened
-                            ? `✓ 已复制 ${deviceFlow.userCode} 并打开浏览器 · ⏳ 后台正自动等待确认…`
-                            : '⏳ 准备就绪 · 点击上方蓝色按钮前往浏览器授权'
+                            ? tr("✓ 已复制 {0} 并打开浏览器 · ⏳ 后台正自动等待确认…", "✓ Code {0} copied. Browser opened. Waiting for confirmation…", deviceFlow.userCode)
+                            : tr("⏳ 准备就绪 · 点击上方蓝色按钮前往浏览器授权", "Ready · Use the button above to authorize in your browser")
                         ),
                         h('div', { className: 'dpg-actions' },
                           h('button', {
                             className: 'dpg-btn sm',
-                            onClick: async () => { await copyToClipboard(deviceFlow.userCode); setNotice(`已重新复制授权码：${deviceFlow.userCode}`) },
-                          }, '仅复制码'),
-                          h('button', { className: 'dpg-btn sm', disabled: busy, onClick: handlePollDeviceFlow }, '我已授权，立即检查'),
-                          h('button', { className: 'dpg-btn sm', onClick: () => { setDeviceFlow(null); setDeviceOpened(false); setPanel(null) } }, '取消')
+                            onClick: async () => { await copyToClipboard(deviceFlow.userCode); setNotice(tr("已重新复制授权码：{0}", "Code copied again: {0}", deviceFlow.userCode)) },
+                          }, tr("仅复制码", "Copy code only")),
+                          h('button', { className: 'dpg-btn sm', disabled: busy, onClick: handlePollDeviceFlow }, tr("我已授权，立即检查", "Check now")),
+                          h('button', { className: 'dpg-btn sm', onClick: () => { setDeviceFlow(null); setDeviceOpened(false); setPanel(null) } }, tr("取消", "Cancel"))
                         )
                       )
                     )
               )
             : h('div', null,
                 h('div', { style: { fontSize: '12px', opacity: 0.85, marginBottom: '8px' } },
-                  '粘贴 GitHub Personal Access Token（首次连接需创建私有库，请用带 repo scope 的 classic token；若已手动建好私有库 dsh-plugin-config，也可用仅授权该库 Contents 读写的 fine-grained token。Token 只保存在本机 ~/.dsh/plugin-guard/github-auth.json，仅用于 api.github.com）：'
+                  tr("粘贴 GitHub Personal Access Token（首次连接需创建私有库，请用带 repo scope 的 classic token；若已手动建好私有库 dsh-plugin-config，也可用仅授权该库 Contents 读写的 fine-grained token。Token 只保存在本机 ~/.dsh/plugin-guard/github-auth.json，仅用于 api.github.com）：", "Paste a GitHub Personal Access Token. To create a private repository, use a classic token with repo scope. For an existing dsh-plugin-config repository, a fine-grained token with Contents read/write for that repository is enough. Stored locally at ~/.dsh/plugin-guard/github-auth.json and used only for api.github.com:")
                 ),
                 h('div', { style: { display: 'flex', gap: '8px', marginBottom: '10px' } },
                   h('input', {
                     className: 'dpg-input',
                     type: 'password',
-                    placeholder: '粘贴 GitHub Token (ghp_... 或 github_pat_...)',
+                    placeholder: tr("粘贴 GitHub Token (ghp_... 或 github_pat_...)", "GitHub token (ghp_... or github_pat_...)"),
                     value: ghToken,
                     onChange: e => setGhToken(e.target.value),
                   }),
                   h('button', {
                     className: 'dpg-btn sm',
                     onClick: () => handleOpenGithubUrl('https://github.com/settings/tokens/new?scopes=repo&description=dsh-environment-manager'),
-                  }, '去 GitHub 网页生成 Token ↗')
+                  }, tr("去 GitHub 网页生成 Token ↗", "Create token on GitHub ↗"))
                 ),
                 h('div', { className: 'dpg-actions' },
-                  h('button', { className: 'dpg-btn primary sm', disabled: busy || !ghToken.trim(), onClick: handleGhConnect }, '确认 Token 授权并绑定私有库'),
-                  h('button', { className: 'dpg-btn sm', onClick: () => setPanel(null) }, '取消')
+                  h('button', { className: 'dpg-btn primary sm', disabled: busy || !ghToken.trim(), onClick: handleGhConnect }, tr("确认 Token 授权并绑定私有库", "Authorize and connect")),
+                  h('button', { className: 'dpg-btn sm', onClick: () => setPanel(null) }, tr("取消", "Cancel"))
                 )
               )
         ) : null,
 
         panel === 'exact' ? h('div', { className: 'dpg-card' },
-          h('strong', null, '⚡ 即时安装指定新版（pnpm minimumReleaseAgeExclude）'),
+          h('strong', null, tr("⚡ 即时安装指定新版（pnpm minimumReleaseAgeExclude）", "⚡ Install exact version (pnpm minimumReleaseAgeExclude)")),
           h('div', { style: { fontSize: '12px', opacity: 0.85, margin: '6px 0 10px' } },
-            '如果刚发布不久的新版被 pnpm 的 minimumReleaseAge 策略解析成旧版，这里可以把「包名@精确版本」写入本机 pnpm-workspace.yaml 的 minimumReleaseAgeExclude 并安装该精确版本（写前备份 .bak-plugin-guard）。输入例如 my-dsh-plugin@1.2.0：'
+            tr("如果刚发布不久的新版被 pnpm 的 minimumReleaseAge 策略解析成旧版，这里可以把「包名@精确版本」写入本机 pnpm-workspace.yaml 的 minimumReleaseAgeExclude 并安装该精确版本（写前备份 .bak-plugin-guard）。输入例如 my-dsh-plugin@1.2.0：", "If pnpm minimumReleaseAge selects an older release, add the exact package@version to minimumReleaseAgeExclude in pnpm-workspace.yaml and install it. A .bak-plugin-guard copy is saved first.")
           ),
           h('div', { style: { display: 'flex', gap: '8px' } },
             h('input', {
               className: 'dpg-input',
-              placeholder: '例如 my-dsh-plugin@1.2.0',
+              placeholder: tr("例如 my-dsh-plugin@1.2.0", "e.g. my-dsh-plugin@1.2.0"),
               value: exactSpec,
               onChange: e => setExactSpec(e.target.value),
             }),
-            h('button', { className: 'dpg-btn primary sm', disabled: busy || !exactSpec.trim(), onClick: handleExactInstall }, '放行并安装'),
-            h('button', { className: 'dpg-btn sm', onClick: () => setPanel(null) }, '取消')
+            h('button', { className: 'dpg-btn primary sm', disabled: busy || !exactSpec.trim(), onClick: handleExactInstall }, tr("放行并安装", "Allow and install")),
+            h('button', { className: 'dpg-btn sm', onClick: () => setPanel(null) }, tr("取消", "Cancel"))
           )
         ) : null,
 
         panel === 'pluginsMd' ? h('div', { className: 'dpg-card' },
           h('div', { className: 'dpg-row', style: { marginBottom: '8px' } },
-            h('strong', null, pulledInfo ? `云端清单 (${pulledInfo.repo})` : '本机插件清单（查看与导出）'),
+            h('strong', null, pulledInfo ? tr("云端清单 ({0})", "Cloud list ({0})", pulledInfo.repo) : tr("本机插件清单（查看与导出）", "Local plugins · View and export")),
             h('div', { className: 'dpg-actions' },
               pulledInfo && pulledInfo.missing?.length > 0
                 ? h('button', {
@@ -2492,33 +2677,33 @@ pullPreview.deferredPatchBlocks?.length?h('div',{className:'dpg-card amber',key:
                     disabled: busy || restoreJob?.running || !scOk,
                     onClick: () => handleStartRestore(pulledInfo.missing),
                   }, restoreJob?.running
-                    ? `⏳ 安装中 (${restoreJob.done}/${restoreJob.total})…`
-                    : `🚀 一键安装全部缺失插件 (${pulledInfo.missing.length} 个最新版)`)
+                    ? tr("⏳ 安装中 ({0}/{1})…", "⏳ Installing ({0}/{1})…", restoreJob.done, restoreJob.total)
+                    : tr("🚀 一键安装全部缺失插件 ({0} 个最新版)", "🚀 Install latest for all missing ({0})", pulledInfo.missing.length))
                 : null,
               !pulledInfo
                 ? [
-                    h('button', { key: 'exp-md', className: 'dpg-btn sm', disabled: busy, onClick: () => handleExportManifest('md') }, '⬇ 导出 plugins.md'),
-                    h('button', { key: 'exp-json', className: 'dpg-btn sm', disabled: busy, onClick: () => handleExportManifest('json') }, '⬇ 导出 plugins.json'),
+                    h('button', { key: 'exp-md', className: 'dpg-btn sm', disabled: busy, onClick: () => handleExportManifest('md') }, tr("⬇ 导出 plugins.md", "⬇ Export plugins.md")),
+                    h('button', { key: 'exp-json', className: 'dpg-btn sm', disabled: busy, onClick: () => handleExportManifest('json') }, tr("⬇ 导出 plugins.json", "⬇ Export plugins.json")),
                   ]
                 : null,
               h('button', {
                 className: 'dpg-btn sm',
-                onClick: async () => { await copyToClipboard(pulledInfo ? pulledInfo.content : state.pluginsMd); setNotice('已复制 plugins.md 内容') },
-              }, '📋 复制清单'),
-              h('button', { className: 'dpg-btn sm', onClick: () => { setPulledInfo(null); setPanel(null) } }, '收起')
+                onClick: async () => { await copyToClipboard(pulledInfo ? pulledInfo.content : state.pluginsMd); setNotice(tr("已复制 plugins.md 内容", "Copied plugins.md")) },
+              }, tr("📋 复制清单", "📋 Copy list")),
+              h('button', { className: 'dpg-btn sm', onClick: () => { setPulledInfo(null); setPanel(null) } }, tr("收起", "Collapse"))
             )
           ),
           pulledInfo && pulledInfo.missing?.length > 0
             ? h('div', { style: { marginBottom: '8px', fontSize: '12px' } },
-                `本机尚未安装的插件（${pulledInfo.missing.length} 个）：${pulledInfo.missing.map(m => m.name).join('、')}`
+                tr("本机尚未安装的插件（{0} 个）：{1}", "Missing ({0}): {1}", pulledInfo.missing.length, pulledInfo.missing.map(m => m.name).join(tr('、', ', ')))
               )
             : null,
           pulledInfo && pulledInfo.invalidLines?.length > 0
             ? h('div', { className: 'dpg-card amber', style: { marginBottom: '10px', padding: '10px 12px' } },
-                h('strong', { style: { fontSize: '12px' } }, `⚠ 云端清单中有 ${pulledInfo.invalidLines.length} 行未能识别（将跳过）：`),
+                h('strong', { style: { fontSize: '12px' } }, tr("⚠ 云端清单中有 {0} 行未能识别（将跳过）：", "⚠ Skipping {0} unrecognized lines in the cloud list:", pulledInfo.invalidLines.length)),
                 h('ul', { style: { margin: '6px 0 0', paddingLeft: '18px', fontSize: '11.5px', lineHeight: 1.6 } },
                   pulledInfo.invalidLines.slice(0, 20).map((row, idx) =>
-                    h('li', { key: idx }, `第 ${row.line} 行：${row.text} — ${row.reason}`)
+                    h('li', { key: idx }, tr("第 {0} 行：{1} — {2}", "Line {0}: {1} — {2}", row.line, row.text, message(row.reason)))
                   )
                 )
               )
@@ -2527,26 +2712,26 @@ pullPreview.deferredPatchBlocks?.length?h('div',{className:'dpg-card amber',key:
             ? h('div', { className: `dpg-card ${restoreJob.running ? 'amber' : 'green'}`, style: { marginBottom: '10px' } },
                 h('div', { className: 'dpg-row' },
                   h('strong', null, restoreJob.running
-                    ? `正在一键恢复插件 (${restoreJob.done}/${restoreJob.total})：${restoreJob.current || ''}`
-                    : (restoreJob.summary || '恢复任务已结束')
+                    ? tr("正在一键恢复插件 ({0}/{1})：{2}", "Restoring plugins ({0}/{1}): {2}", restoreJob.done, restoreJob.total, restoreJob.current || '')
+                    : (message(restoreJob.summary) || tr("恢复任务已结束", "Restore task finished"))
                   ),
                   !restoreJob.running && restoreJob.succeeded?.length > 0
-                    ? h('button', { className: 'dpg-btn primary sm', onClick: handleRestart }, '⚡ 立即重启生效')
+                    ? h('button', { className: 'dpg-btn primary sm', onClick: handleRestart }, tr("⚡ 立即重启生效", "⚡ Restart now"))
                     : null
                 ),
                 restoreJob.failed?.length > 0
-                  ? h('div', { style: { fontSize: '12px', color: '#dc2626', marginTop: '6px' } },
-                      `安装失败（${restoreJob.failed.length} 个）：${restoreJob.failed.map(f => `${f.name}(${f.error})`).join('；')}`
+                  ? h('div', { style: { fontSize: '12px', color: 'var(--red, #dc2626)', marginTop: '6px' } },
+                      tr("安装失败（{0} 个）：{1}", "Failed to install ({0}): {1}", restoreJob.failed.length, restoreJob.failed.map(f => `${f.name}(${message(f.error)})`).join(tr('；', '; ')))
                     )
                   : null
               )
             : null,
-          h('div', { className: 'dpg-pre' }, pulledInfo ? pulledInfo.content : (state.pluginsMd || '(暂无内容)'))
+          h('div', { className: 'dpg-pre' }, pulledInfo ? pulledInfo.content : (state.pluginsMd || tr("(暂无内容)", "(Empty)")))
         ) : null,
 
         panel === 'import' ? h('div', { className: 'dpg-card' },
           h('div', { className: 'dpg-row', style: { marginBottom: '8px' } },
-            h('strong', null, '📂 导入本地插件清单（支持 .md / .json / .txt）'),
+            h('strong', null, tr("📂 导入本地插件清单（支持 .md / .json / .txt）", "📂 Import plugin list (.md / .json / .txt)")),
             h('div', { className: 'dpg-actions' },
               h('input', {
                 ref: fileInputRef,
@@ -2559,42 +2744,42 @@ pullPreview.deferredPatchBlocks?.length?h('div',{className:'dpg-card amber',key:
                 className: 'dpg-btn primary sm',
                 disabled: busy,
                 onClick: () => fileInputRef.current?.click(),
-              }, '📁 选择本地文件'),
+              }, tr("📁 选择本地文件", "📁 Choose file")),
               h('button', {
                 className: 'dpg-btn sm',
                 disabled: busy || !importText.trim(),
                 onClick: () => runImportPreview(importText, importFilename),
-              }, '🔍 解析预览'),
+              }, tr("🔍 解析预览", "🔍 Preview")),
               h('button', {
                 className: 'dpg-btn sm',
                 onClick: () => setShowImportHelp(v => !v),
-              }, showImportHelp ? '收起格式说明' : '📖 格式说明'),
+              }, showImportHelp ? tr("收起格式说明", "Hide format guide") : tr("📖 格式说明", "📖 Format guide")),
               h('button', {
                 className: 'dpg-btn sm',
                 disabled: busy,
                 onClick: () => { setImportText(''); setImportFilename(''); setImportPreview(null) },
-              }, '清空'),
-              h('button', { className: 'dpg-btn sm', onClick: () => setPanel(null) }, '收起')
+              }, tr("清空", "Clear")),
+              h('button', { className: 'dpg-btn sm', onClick: () => setPanel(null) }, tr("收起", "Collapse"))
             )
           ),
           showImportHelp ? h('div', { className: 'dpg-card', style: { marginBottom: '10px', padding: '10px 12px', fontSize: '12px', lineHeight: 1.65 } },
-            h('strong', null, '支持的清单格式（.md / .json / .txt）'),
+            h('strong', null, tr("支持的清单格式（.md / .json / .txt）", "Supported formats (.md / .json / .txt)")),
             h('ul', { style: { margin: '6px 0 0', paddingLeft: '18px' } },
-              h('li', null, 'Markdown / 纯文本：每行一个插件，行首前缀（-、*、+、1.、- [x]）与反引号均可选。未写版本号的 npm 包默认装最新版。'),
-              h('li', null, '外部来源两段写法：支持用 —、——、|、->、=>、 -- （带空格）或空格分隔，例如 dsh-purge-changer — github:owner/repo 或 pkg | https://.../pkg.tgz。'),
-              h('li', null, 'JSON：支持插件导出的 { "plugins": [...] }，也支持字符串数组 ["dshmarket", ...] 或对象数组 [{ "name": "...", "spec": "..." }]。'),
-              h('li', null, '自动跳过空行、标题、引用、注释及重复项；无法识别的行会在下方预览区按行号标出，不会盲目安装。')
+              h('li', null, tr("Markdown / 纯文本：每行一个插件，行首前缀（-、*、+、1.、- [x]）与反引号均可选。未写版本号的 npm 包默认装最新版。", "Markdown or plain text: one plugin per line. List markers (-, *, +, 1., - [x]) and backticks are optional. npm packages without versions use the latest release.")),
+              h('li', null, tr("外部来源两段写法：支持用 —、——、|、->、=>、 -- （带空格）或空格分隔，例如 dsh-purge-changer — github:owner/repo 或 pkg | https://.../pkg.tgz。", "External sources: separate name and URL with —, ——, a pipe, ->, =>, spaced -- or a space. Example: dsh-purge-changer — github:owner/repo.")),
+              h('li', null, tr("JSON：支持插件导出的 { \"plugins\": [...] }，也支持字符串数组 [\"dshmarket\", ...] 或对象数组 [{ \"name\": \"...\", \"spec\": \"...\" }]。", "JSON: { \"plugins\": [...] }, strings [\"dshmarket\", ...] or objects [{ \"name\": \"...\", \"spec\": \"...\" }].")),
+              h('li', null, tr("自动跳过空行、标题、引用、注释及重复项；无法识别的行会在下方预览区按行号标出，不会盲目安装。", "Blank lines, headings, quotes, comments and duplicates are ignored. Unrecognized lines are highlighted and skipped."))
             )
           ) : null,
           h('div', { style: { fontSize: '12px', opacity: 0.85, marginBottom: '8px' } },
-            '可从本机选择 plugins.md / plugins.json / 纯文本文件，或直接在下方粘贴内容。点击「解析预览」后会先列出可安装的插件与无法识别的行，确认后才执行安装。',
-            importFilename ? ` 当前文件：${importFilename}` : ''
+            tr("可从本机选择 plugins.md / plugins.json / 纯文本文件，或直接在下方粘贴内容。点击「解析预览」后会先列出可安装的插件与无法识别的行，确认后才执行安装。", "Choose plugins.md, plugins.json or plain text, or paste below. Preview valid entries and skipped lines before confirming installation."),
+            importFilename ? tr(" 当前文件：{0}", " File: {0}", importFilename) : ''
           ),
           h('textarea', {
             className: 'dpg-input',
             rows: 6,
             style: { fontFamily: 'ui-monospace,Consolas,monospace', fontSize: '12px', marginBottom: '10px', resize: 'vertical' },
-            placeholder: '示例（Markdown / 纯文本每行一个，或粘贴完整 JSON）：\n- dshmarket\n- @biliye/dsh-voice-call\n- dsh-purge-changer — github:LZ-jun/dsh-purge-changer',
+            placeholder: tr("示例（Markdown / 纯文本每行一个，或粘贴完整 JSON）：\n- dshmarket\n- @biliye/dsh-voice-call\n- dsh-purge-changer — github:LZ-jun/dsh-purge-changer", "Example (one per line or paste JSON):\n- dshmarket\n- @biliye/dsh-voice-call\n- dsh-purge-changer — github:LZ-jun/dsh-purge-changer"),
             value: importText,
             onChange: e => { setImportText(e.target.value); if (importPreview) setImportPreview(null) },
           }),
@@ -2603,9 +2788,9 @@ pullPreview.deferredPatchBlocks?.length?h('div',{className:'dpg-card amber',key:
               h('div', { className: 'dpg-row' },
                 h('div', { style: { fontSize: '12px' } },
                   h('strong', null,
-                    `解析结果（${importPreview.format === 'json' ? 'JSON' : importPreview.format === 'markdown' ? 'Markdown' : '纯文本'}）：`
+                    tr("解析结果（{0}）：", "Preview ({0}):", importPreview.format === 'json' ? 'JSON' : importPreview.format === 'markdown' ? 'Markdown' : tr("纯文本", "Plain text"))
                   ),
-                  `有效插件 ${importPreview.totalCount} 个 · 本机已装 ${importPreview.alreadyInstalled.length} 个 · 待安装 ${importPreview.missing.length} 个`
+                  tr("有效插件 {0} 个 · 本机已装 {1} 个 · 待安装 {2} 个", "Valid: {0} · Installed: {1} · Missing: {2}", importPreview.totalCount, importPreview.alreadyInstalled.length, importPreview.missing.length)
                 ),
                 importPreview.missing.length > 0
                   ? h('button', {
@@ -2613,28 +2798,28 @@ pullPreview.deferredPatchBlocks?.length?h('div',{className:'dpg-card amber',key:
                       disabled: busy || restoreJob?.running || !scOk,
                       onClick: () => handleStartRestore(importPreview.missing),
                     }, restoreJob?.running
-                      ? `⏳ 安装中 (${restoreJob.done}/${restoreJob.total})…`
-                      : `🚀 确认安装全部缺失插件 (${importPreview.missing.length} 个最新版)`)
+                      ? tr("⏳ 安装中 ({0}/{1})…", "⏳ Installing ({0}/{1})…", restoreJob.done, restoreJob.total)
+                      : tr("🚀 确认安装全部缺失插件 ({0} 个最新版)", "🚀 Install latest for all missing ({0})", importPreview.missing.length))
                   : null
               ),
               importPreview.missing.length > 0
                 ? h('div', { style: { fontSize: '12px', marginTop: '6px', lineHeight: 1.6 } },
-                    `待安装列表：${importPreview.missing.map(m => (m.spec && m.spec !== m.name ? `${m.name} (${m.spec})` : m.name)).join('、')}`
+                    tr("待安装列表：{0}", "To install: {0}", importPreview.missing.map(m => (m.spec && m.spec !== m.name ? `${m.name} (${m.spec})` : m.name)).join(tr('、', ', ')))
                   )
                 : importPreview.totalCount > 0
-                ? h('div', { style: { fontSize: '12px', marginTop: '6px', opacity: 0.85 } }, '清单中识别到的插件在本机均已安装，无需重复安装。')
+                ? h('div', { style: { fontSize: '12px', marginTop: '6px', opacity: 0.85 } }, tr("清单中识别到的插件在本机均已安装，无需重复安装。", "All recognized plugins are already installed."))
                 : null
             ),
             importPreview.invalidLines?.length > 0
               ? h('div', { className: 'dpg-card amber', style: { marginBottom: '10px', padding: '10px 12px' } },
-                  h('strong', { style: { fontSize: '12px' } }, `⚠ 以下 ${importPreview.invalidLines.length} 行未能识别（将跳过，不会执行安装）：`),
+                  h('strong', { style: { fontSize: '12px' } }, tr("⚠ 以下 {0} 行未能识别（将跳过，不会执行安装）：", "⚠ Skipping {0} unrecognized lines:", importPreview.invalidLines.length)),
                   h('ul', { style: { margin: '6px 0 0', paddingLeft: '18px', fontSize: '11.5px', lineHeight: 1.6 } },
                     importPreview.invalidLines.slice(0, 30).map((row, idx) =>
-                      h('li', { key: idx }, `第 ${row.line} 行：${row.text} — ${row.reason}`)
+                      h('li', { key: idx }, tr("第 {0} 行：{1} — {2}", "Line {0}: {1} — {2}", row.line, row.text, message(row.reason)))
                     )
                   ),
                   importPreview.invalidLines.length > 30
-                    ? h('div', { style: { fontSize: '11.5px', opacity: 0.8, marginTop: '4px' } }, `仅展示前 30 条，共 ${importPreview.invalidLines.length} 条。`)
+                    ? h('div', { style: { fontSize: '11.5px', opacity: 0.8, marginTop: '4px' } }, tr("仅展示前 30 条，共 {0} 条。", "Showing the first 30 of {0}.", importPreview.invalidLines.length))
                     : null
                 )
               : null
@@ -2643,16 +2828,16 @@ pullPreview.deferredPatchBlocks?.length?h('div',{className:'dpg-card amber',key:
             ? h('div', { className: `dpg-card ${restoreJob.running ? 'amber' : 'green'}`, style: { marginBottom: 0 } },
                 h('div', { className: 'dpg-row' },
                   h('strong', null, restoreJob.running
-                    ? `正在批量安装插件 (${restoreJob.done}/${restoreJob.total})：${restoreJob.current || ''}`
-                    : (restoreJob.summary || '安装任务已结束')
+                    ? tr("正在批量安装插件 ({0}/{1})：{2}", "Installing ({0}/{1}): {2}", restoreJob.done, restoreJob.total, restoreJob.current || '')
+                    : (message(restoreJob.summary) || tr("安装任务已结束", "Install task finished"))
                   ),
                   !restoreJob.running && restoreJob.succeeded?.length > 0
-                    ? h('button', { className: 'dpg-btn primary sm', onClick: handleRestart }, '⚡ 立即重启生效')
+                    ? h('button', { className: 'dpg-btn primary sm', onClick: handleRestart }, tr("⚡ 立即重启生效", "⚡ Restart now"))
                     : null
                 ),
                 restoreJob.failed?.length > 0
-                  ? h('div', { style: { fontSize: '12px', color: '#dc2626', marginTop: '6px' } },
-                      `安装失败（${restoreJob.failed.length} 个）：${restoreJob.failed.map(f => `${f.name}(${f.error})`).join('；')}`
+                  ? h('div', { style: { fontSize: '12px', color: 'var(--red, #dc2626)', marginTop: '6px' } },
+                      tr("安装失败（{0} 个）：{1}", "Failed to install ({0}): {1}", restoreJob.failed.length, restoreJob.failed.map(f => `${f.name}(${message(f.error)})`).join(tr('；', '; ')))
                     )
                   : null
               )
@@ -2661,13 +2846,13 @@ pullPreview.deferredPatchBlocks?.length?h('div',{className:'dpg-card amber',key:
 
         panel === 'brief' ? h('div', { className: 'dpg-card' },
           h('div', { className: 'dpg-row', style: { marginBottom: '8px' } },
-            h('strong', null, '📋 给 AI 的修复诊断简报'),
+            h('strong', null, tr("📋 给 AI 的修复诊断简报", "📋 Diagnostic report for AI")),
             h('div', { className: 'dpg-actions' },
               h('button', {
                 className: 'dpg-btn primary sm',
-                onClick: async () => { await copyToClipboard(briefText); setNotice('已复制诊断简报到剪贴板') },
-              }, '一键复制'),
-              h('button', { className: 'dpg-btn sm', onClick: () => setPanel(null) }, '关闭')
+                onClick: async () => { await copyToClipboard(briefText); setNotice(tr("已复制诊断简报到剪贴板", "Report copied to clipboard")) },
+              }, tr("一键复制", "Copy")),
+              h('button', { className: 'dpg-btn sm', onClick: () => setPanel(null) }, tr("关闭", "Close"))
             )
           ),
           h('div', { className: 'dpg-pre' }, briefText)
@@ -2721,7 +2906,7 @@ pullPreview.deferredPatchBlocks?.length?h('div',{className:'dpg-card amber',key:
               name: 'plugins.tab',
               id: TAB_ID,
               order: 90,
-              label: '环境管理',
+              label: h(TabLabel),
             }, GuardOverviewTab))
           } catch { /* ignore if slot unavailable */ }
 
