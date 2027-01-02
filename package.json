@@ -1,7 +1,7 @@
 {
-  "name": "@autner/dsh-compat-keeper",
-  "version": "0.5.0",
-  "description": "DeepSeek Harness compatibility keeper: read-only-by-default compatibility audit, opt-in compatibility.json exemptions, manual pause/resume, cross-version update & rollback, local manifest import/export, and zero-credential GitHub workspace snapshot sync.",
+  "name": "@autner/dsh-environment-manager",
+  "version": "0.6.0-rc.1",
+  "description": "DeepSeek Harness environment manager: plugin health, version rollback, local manifests, portable backups and restore. Formerly @autner/dsh-compat-keeper.",
   "icon": "assets/logo.svg",
   "license": "MIT",
   "publishConfig": {
@@ -13,6 +13,7 @@
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
+    "./assets/*": "./assets/*",
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json"
   },
@@ -44,18 +45,23 @@
     "dsh-plugin",
     "deepseek-harness",
     "compatibility",
-    "dsh-compat-keeper",
+    "dsh-environment-manager",
     "compat-keeper",
     "health",
-    "exemption"
+    "exemption",
+    "environment-manager",
+    "backup",
+    "restore",
+    "dsh-compat-keeper"
   ],
   "author": "Autner",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Autner/dsh-compat-keeper.git"
+    "url": "git+https://github.com/Autner/dsh-environment-manager.git"
   },
-  "homepage": "https://github.com/Autner/dsh-compat-keeper#readme",
+  "homepage": "https://github.com/Autner/dsh-environment-manager#readme",
   "scripts": {
     "test": "node --test test/*.test.mjs"
-  }
+  },
+  "displayName": "DSH 环境管理器"
 }

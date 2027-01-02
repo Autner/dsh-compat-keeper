@@ -14,8 +14,7 @@ import {
   writeJsonAtomic,
 } from './storage.js'
 
-const SELF_PKG_NAMES = new Set(['@autner/dsh-compat-keeper', 'dsh-compat-keeper', '@autner/dsh-plugin-guard', 'dsh-plugin-guard'])
-const isSelfPkg = name => SELF_PKG_NAMES.has(name)
+import {isSelfPkg} from './identity.js'
 
 function safeGetService(ctx, name) {
   if (!ctx) return undefined
@@ -235,7 +234,7 @@ export function generatePluginsMarkdown(pkgManifest, quarantineMap = {}) {
   const lines = [
     '# DeepSeek Harness 插件清单 (plugins.md)',
     '',
-    '> 由 `dsh-compat-keeper` 自动维护 · 不含任何本机路径 · 换新电脑后可在「兼容状态」页一键恢复',
+    '> 由 `dsh-environment-manager` 自动维护 · 不含任何本机路径 · 换新电脑后可在「环境管理」页一键恢复',
     '',
   ]
 
@@ -668,6 +667,7 @@ export function syncCompatibilityFile(profileDir, runtimeVersion, desiredBridged
  * 从 package.json 的 dsh.profile.bundles 中安全停用或重新启用某个插件（保留 dependencies 与全部配置）
  */
 function setBundleEnabled(profileDir, pkgName, enabled) {
+  if(isSelfPkg(pkgName))throw Error('环境管理器不能更改自身的启停状态')
   const pkgPath = path.join(profileDir, 'package.json')
   const pkg = readJsonSafe(pkgPath, null)
   if (!pkg || !Array.isArray(pkg.dsh?.profile?.bundles)) {
@@ -782,6 +782,7 @@ export async function runFullAudit({
     ...Object.keys(quarantine).filter(q => Object.hasOwn(deps, q)),
   ])].sort((a, b) => a.localeCompare(b))
 
+  const granted=readJsonSafe(path.join(profileDir,'compatibility.json'),{})||{}
   const desiredBridgedKeys = []
   const removeCompatKeys = []
   let pendingDisables = 0
@@ -908,6 +909,7 @@ const pluginResults = []
       reason = writeChanges
         ? `仅版本号声明过旧（要求 ${reqStr}），静态体检通过，已自动签发 ${runtimeVersion} 通行证放行。`
         : `仅版本号声明过旧（要求 ${reqStr}），静态体检通过，可签发 ${runtimeVersion} 通行证放行。当前为只读体检，尚未写入 compatibility.json。`
+      if(!writeChanges&&granted[compatKey]?.includes?.(runtimeVersion))reason='当前版本已获得兼容许可；运行情况以启动检查为准。'
       if (compatKey) desiredBridgedKeys.push(compatKey)
       if (!enabledBundles.has(name)) {
         if (writeChanges) {
@@ -939,6 +941,7 @@ const pluginResults = []
       declared,
       source: deps[name] || 'npm',
       enabled: enabledBundles.has(name),
+      needsApproval:status==='bridged'&&!writeChanges&&(!compatKey||!Array.isArray(granted[compatKey])||!granted[compatKey].includes(runtimeVersion)),
       status, // native | bridged | disabled | paused | issue
       compatStatus, // native | bridged | incompatible | missing
       pauseKind,
@@ -994,7 +997,7 @@ const pluginResults = []
     : false
   if (pendingRestoreVerification && restoredInDifferentProcess) {
     const failedAfterRestore = pluginResults
-      .filter(p => p.status === 'issue' || (p.status === 'paused' && p.pauseKind === 'auto'))
+      .filter(p => p.needsApproval||p.status === 'issue' || (p.status === 'paused' && p.pauseKind === 'auto'))
       .map(p => ({ id: p.id, reason: p.reason }))
     if (failedAfterRestore.length > 0) {
       pendingRestoreVerification = {
@@ -1018,7 +1021,7 @@ const pluginResults = []
 
   // 生成可读体检报告 report.md（兜底：哪怕界面看不到，直接读文件一目了然）
   const reportLines = [
-    `# DSH 插件守护体检报告 (${runtimeVersion})`,
+    `# DSH 环境管理器体检报告 (${runtimeVersion})`,
     `> 体检时间：${new Date().toISOString()} · 共 ${summary.total} 个插件（启用 ${summary.active} · 主动停用 ${summary.disabled} · 隔离暂停 ${summary.quarantined} · 异常 ${summary.broken}）`,
     '',
     ...pluginResults.map(p => {

@@ -266,7 +266,7 @@ test('snapshot collects, templates paths, restores to new machine paths, and res
     assert.equal(fs.existsSync(path.join(homeB, '.agents', 'skills', 'demo-skill', 'SKILL.md')), true)
 
     // Run offline rescue.mjs and verify cordis.patch.yml reverts to origPatchB
-    execFileSync(process.execPath, [bak.rescueScript], { stdio: 'pipe' })
+    execFileSync(process.execPath, [bak.rescueScript,bak.backupId], { stdio: 'pipe' })
     assert.equal(fs.readFileSync(path.join(profileB, 'cordis.patch.yml'), 'utf8'), origPatchB)
   } finally {
     fs.rmSync(root, { recursive: true, force: true })

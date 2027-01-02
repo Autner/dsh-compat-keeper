@@ -46,8 +46,8 @@ export function writeFileAtomic(filePath, content, { backup = false, mode } = {}
   } catch (err) {
     // Windows 下偶发被杀软/索引短暂占用时回退为复制覆盖并清理临时文件
     if (err && (err.code === 'EPERM' || err.code === 'EBUSY' || err.code === 'EACCES')) {
-      fs.copyFileSync(tmpPath, filePath)
-      try { fs.unlinkSync(tmpPath) } catch { /* ignore */ }
+      try { fs.copyFileSync(tmpPath, filePath) }
+      finally { try { fs.unlinkSync(tmpPath) } catch { /* ignore */ } }
     } else {
       try { fs.unlinkSync(tmpPath) } catch { /* ignore */ }
       throw err

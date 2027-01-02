@@ -269,9 +269,17 @@ export function mergeCordisPatchYml(baseText, localText, remoteText, resolutions
     const r = remoteMap.get(key)
     const label = key.replace(/^(?:id:|insert:)/, '')
 
+    if ((resolutions[key]==='local'||resolutions[key]==='skip') && l?.text!==r?.text) {
+      if(l)mergedRows.push(l)
+      conflicts.push({key,label,localText:l?.text,remoteText:r?.text,chosen:resolutions[key]==='local'?'local':null})
+      continue
+    }
     if (l && r) {
       if (l.text === r.text) {
         mergedRows.push(l)
+      } else if (resolutions[key]==='remote' && b && r.text===b.text) {
+        mergedRows.push(r)
+        autoMerged.push({key,label,source:'remote'})
       } else if (b && l.text === b.text) {
         mergedRows.push(r)
         autoMerged.push({ key, label, source: 'remote' })

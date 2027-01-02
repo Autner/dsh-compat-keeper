@@ -324,6 +324,16 @@ test('H3: checkCrossVersionUpdates never queries npmjs.org for link:, workspace:
   for (const n of ['real-npm-plug', 'private-link-plug', 'ws-plug', 'http-plug']) {
     write(join(o.profileDir, `node_modules/${n}/package.json`), JSON.stringify({ name: n, version: '1.0.0' }))
   }
+  // 用临时清单生成真实体检结果，只模拟 DSH 版本和内置包，不依赖本机安装。
+  const audit = await runFullAudit({
+    profileDir: o.profileDir,
+    guardDir: o.guardDir,
+    selfCheck: { ok: true, runtime: { runtimeVersion: '0.4.1', builtinPackages: new Map() } },
+    writeChanges: false,
+  })
+  assert.deepEqual(audit.plugins.map(p => p.id).sort(), [
+    'http-plug', 'private-link-plug', 'real-npm-plug', 'ws-plug',
+  ])
   const queried = []
   const res = await checkCrossVersionUpdates({
     profileDir: o.profileDir,
@@ -410,7 +420,7 @@ test('H5: validateCordisYaml accepts multi-line !!js |, flow arrays, quoted colo
 })
 
 // ── [M3, M4, L2, web_mode_state.json] ────────────────────────────────────────
-test('M3/M4/L2: single-file custom delete, rescue prefers complete unrolled backup, delete-remote updates rule counts, web_mode_state excluded', async t => {
+test('M3/M4/L2: single-file custom delete, rescue requires an explicit backup, delete-remote updates rule counts, web_mode_state excluded', async t => {
   assert.equal(inspectFilePath('web_mode_state.json').blocked, true)
   assert.equal(inspectFilePath('web_mode_state.json').category, 'junk')
   assert.equal(scanTextForSecrets('client.js', 'fetch(url, { credentials: "same-origin" })').length, 0)
@@ -446,11 +456,12 @@ test('M3/M4/L2: single-file custom delete, rescue prefers complete unrolled back
   finishBackup(delRestore.backup)
   assert.equal(fs.existsSync(singleFile), false, 'single-file custom rule deleted cleanly')
 
-  // M4: create a newer incomplete backup after the complete backup; rescue without ID must pick the complete backup!
+  // M4: create a newer incomplete backup after the complete backup; rescue without an ID must not guess.
   await new Promise(r => setTimeout(r, 15))
   const incompleteBak = createPreRestoreBackup(o)
   assert.notEqual(incompleteBak.backupId, delRestore.backup.backupId)
-  const rolled = rollbackBackup(o.guardDir)
+  assert.throws(()=>rollbackBackup(o.guardDir),/留底编号/)
+  const rolled = rollbackBackup(o.guardDir,delRestore.backup.backupId)
   assert.equal(rolled.backupId, delRestore.backup.backupId)
   assert.equal(read(singleFile), 'k=1\n')
 })

@@ -37,4 +37,4 @@ jobs:
         run: npm publish --provenance --access public
 
       - name: Trigger npmmirror sync (best-effort)
-        run: curl -sS -X PUT "https://registry.npmmirror.com/@autner%2Fdsh-compat-keeper/sync" || true
+        run: curl -sS -X PUT "https://registry.npmmirror.com/@autner%2Fdsh-environment-manager/sync" || true

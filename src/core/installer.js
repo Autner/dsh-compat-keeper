@@ -1,3 +1,4 @@
+import {isSelfPkg} from './identity.js'
 /**
  * 便携式插件安装与换机一键批量恢复引擎：
  * 直接复用 DeepSeek Harness 安装包内置的 node 与 pnpm.mjs，
@@ -6,6 +7,8 @@
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
+import os from 'node:os'
+import { readProfileLockPins } from './lockfile.js'
 import { detectAsarPath } from './asar.js'
 import { addReleaseAgeExclude, runFullAudit } from './checker.js'
 import { runSelfCheck } from './selfcheck.js'
@@ -64,6 +67,7 @@ export function detectBundledPnpm(explicitAsarPath) {
  */
 export function normalizeRestoreSpec(item) {
   const name = String(item?.name || '').trim()
+  if(isSelfPkg(name))throw Error('不能通过恢复任务安装环境管理器自身')
   const rawSpec = String(item?.spec || name).trim()
   if (!rawSpec) return ''
   // GitHub 链接或 URL 来源：保留原链接
@@ -131,7 +135,7 @@ function runPnpmCommand({ profileDir, argsBase, bundled, timeoutMs = 120000, lab
 function runPnpmAdd({ profileDir, spec, bundled, timeoutMs = 120000 }) {
   return runPnpmCommand({
     profileDir,
-    argsBase: ['add', spec, '--ignore-scripts', '--config.minimum-release-age=0'],
+    argsBase: ['add', spec, '--save-exact', '--ignore-scripts', '--config.minimum-release-age=0'],
     bundled,
     timeoutMs,
     label: `安装 ${spec}`,
@@ -142,7 +146,7 @@ function runPnpmAdd({ profileDir, spec, bundled, timeoutMs = 120000 }) {
  * 恢复中途失败时，尽力卸载本次新装的插件，配合 package.json / pnpm-lock.yaml 回滚。
  */
 export async function removePluginsBestEffort({ profileDir, names = [] }) {
-  const valid = [...new Set((names || []).filter(n => typeof n === 'string' && PLUGIN_NAME_RE.test(n)))]
+  const valid = [...new Set((names || []).filter(n => typeof n === 'string' && !isSelfPkg(n) && PLUGIN_NAME_RE.test(n)))]
   if (!valid.length) return { removed: [], errors: [] }
   const bundled = detectBundledPnpm()
   const removed = []
@@ -156,6 +160,7 @@ export async function removePluginsBestEffort({ profileDir, names = [] }) {
         timeoutMs: 60000,
         label: `卸载 ${name}`,
       })
+      if (fs.lstatSync(path.join(profileDir,'node_modules',name),{throwIfNoEntry:false})) throw Error('撤销后插件仍然存在')
       removed.push(name)
     } catch (err) {
       errors.push({ name, error: err instanceof Error ? err.message : String(err) })
@@ -181,6 +186,7 @@ function ensureBundleEnabledInManifest(profileDir, pkgName) {
  */
 export async function installSinglePlugin({ profileDir, guardDir, spec, hostContext }) {
   const cleaned = String(spec || '').trim()
+  if(isSelfPkg(cleaned.replace(/(@[^@/]+)$/,'')))throw Error('请单独升级环境管理器')
   if (!cleaned) throw new Error('插件名不能为空')
 
   // 若包含精确版本号，顺手写入 minimumReleaseAgeExclude
@@ -251,7 +257,7 @@ export function checkRestoreSpecs(items, { unpinnedChoices = {} } = {}) {
   const toInstall = []
   const skipped = []
   for (const it of items || []) {
-    if (!PLUGIN_NAME_RE.test(String(it?.name || ''))) throw Error('插件名无效，已停止自动安装：' + it?.name)
+    if (isSelfPkg(it?.name) || !PLUGIN_NAME_RE.test(String(it?.name || ''))) throw Error('插件名无效，已停止自动安装：' + it?.name)
     const spec = String(it.spec || '')
     if (URL_SPEC_RE.test(spec)) {
       if (isPinnedUrlItem(it)) {
@@ -283,6 +289,10 @@ export function checkRestoreSpecs(items, { unpinnedChoices = {} } = {}) {
  *   - URL/GitHub 来源核对包名、原版本号，并在有锁定信息时比对新写入的 pnpm-lock.yaml 中的提交号与完整性校验值。
  */
 export function verifyInstalledSpec(item, installedPkg, { lockPins = null } = {}) {
+  if(item?.localRoot){
+    if(installedPkg?.name!==item.name||installedPkg?.version!==item.expectedVersion)throw Error('本地插件版本不符')
+    return
+  }
   const spec = String(item?.spec || '')
   if (URL_SPEC_RE.test(spec)) {
     if (installedPkg?.name !== item.name) throw Error('安装来源与插件名不一致')
@@ -304,6 +314,55 @@ export function verifyInstalledSpec(item, installedPkg, { lockPins = null } = {}
     return
   }
   if (item.name + '@' + installedPkg?.version !== spec) throw Error('版本不一致')
+}
+
+// Only use exact npm versions from the locally recomputed plan. Never treat
+// an unverified URL, link, missing installation or source change as an upgrade.
+export function versionSwaps(issues, choices = {}) {
+  const result=[]
+  for(const issue of issues) {
+    const name=issue.name
+    const pick=Object.hasOwn(choices,name) ? choices[name] : null
+    if(pick==='local') continue
+    if(pick!=='strict') throw Error('请先选择保留本机版本或严格使用备份版本：'+name)
+    if(!issue.canReplace || !PLUGIN_NAME_RE.test(name) || name.startsWith('@deepseek-ai/') ||
+       isSelfPkg(name))throw Error('此来源不能安全替换，请保留本机版本：'+name)
+    const original={name,spec:name+'@'+issue.local}
+    const target={name,spec:name+'@'+issue.cloud}
+    checkRestoreSpecs([original,target])
+    result.push({...target,original})
+  }
+  for(const name of Object.keys(choices))if(choices[name]==='strict'&&!result.some(x=>x.name===name))
+    throw Error('待替换的插件已变化，请重新预览：'+name)
+  return result
+}
+
+export async function restoreReplaced(profileDir, originals, install = installPluginSpecOnly) {
+  const errors=[]
+  for(const item of [...originals].reverse()) {
+    try {
+      await install({profileDir,item})
+      verifyInstalledSpec(item,readJsonSafe(path.join(profileDir,'node_modules',item.name,'package.json'),null))
+    } catch(e){errors.push({name:item.name,error:String(e.message||e)})}
+  }
+  return errors
+}
+
+export async function stageRestoreInstalls(items, install = installPluginSpecOnly) {
+  if (!items.length) return
+  const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'keeper-preview-'))
+  try {
+    fs.writeFileSync(path.join(profileDir,'package.json'), '{"name":"keeper-preview","private":true}')
+    for (const item of items) await install({ profileDir, item })
+    const { dependencies = {} } = JSON.parse(fs.readFileSync(path.join(profileDir,'package.json'),'utf8'))
+    const lockPins = readProfileLockPins(profileDir, dependencies)
+    for (const item of items) {
+      const file = path.join(profileDir,'node_modules',item.name,'package.json')
+      verifyInstalledSpec(item, JSON.parse(fs.readFileSync(file,'utf8')), { lockPins })
+    }
+  } finally {
+    fs.rmSync(profileDir, { recursive:true, force:true, maxRetries:3 })
+  }
 }
 
 export async function installPluginSpecOnly({ profileDir, item }) {
@@ -330,6 +389,7 @@ export async function checkCrossVersionUpdates({
   }
   const runtimeVersion = selfCheck.runtimeVersion || state.lastDshVersion || '0.0.0'
   const npmPlugins = (state.plugins || []).filter(p => {
+    if (isSelfPkg(p.id)) return false
     const src = String(p.source || '').trim()
     return !URL_SPEC_RE.test(src) && !/^(?:link:|file:|workspace:|git\+)/i.test(src)
   })
@@ -344,7 +404,7 @@ export async function checkCrossVersionUpdates({
       try {
         const url = `https://registry.npmjs.org/${encodeURIComponent(p.id)}/latest`
         const res = await fetchImpl(url, {
-          headers: { Accept: 'application/json', 'User-Agent': 'dsh-compat-keeper' },
+          headers: { Accept: 'application/json', 'User-Agent': 'dsh-environment-manager' },
           signal: AbortSignal.timeout(8000),
         })
         if (!res.ok) continue
@@ -404,6 +464,7 @@ export async function updatePluginToVersion({
   isRollback = false,
 }) {
   const name = String(pkgName || '').trim()
+  if (isSelfPkg(name))throw Error('请单独升级环境管理器')
   if (!name) throw new Error('缺少插件名')
 
   const pkgDir = path.join(profileDir, 'node_modules', ...name.split('/'))

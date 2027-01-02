@@ -71,7 +71,7 @@ test('rescue brings back custom files and removes files created by restore',t=>{
  o.remoteFilesMap={[k+'old.ini']:'after',[k+'new.ini']:'new'}
  const res=restore({...o,customPathMap:{a:dest},conflictResolutions:{[k+'old.ini']:'remote'}})
  assert.equal(read(join(dest,'old.ini')),'after');finishBackup(res.backup)
- execFileSync(process.execPath,[res.backup.rescueScript])
+ execFileSync(process.execPath,[res.backup.rescueScript,res.backup.backupId])
  assert.equal(read(join(dest,'old.ini')),'before');assert(!fs.existsSync(join(dest,'new.ini')))
 })
 test('rotation keeps 10 ordinary sets, locked, incomplete and unrelated folders',t=>{

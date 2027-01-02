@@ -1,13 +1,34 @@
+import {library} from '../core/library.js'
+import { pack,fromPack,localLinks } from '../core/portable.js'
+import { device,hash } from '../core/device.js'
+import { remember } from '../core/snapshot.js'
 /**
  * 宿主 HTTP 路由注册（挂载在同源 /api/plugin-guard/* 下）
  */
 import {createHash} from 'node:crypto'
-import { applyBaselineDeferredToSnapshot, finishBackup, directorySubset, modelSubset, rollbackBackup } from '../core/snapshot.js'
+import { previewRollback, deleteBackup, listBackups, applyBaselineDeferredToSnapshot, finishBackup, directorySubset, modelSubset, rollbackBackup } from '../core/snapshot.js'
 import { appendDeferredBlocks } from '../core/machine.js'
-import { digestFileContent, moduleOfSnapshotPath } from '../core/sync-merge.js'
-import { checkRestoreSpecs, removePluginsBestEffort, verifyInstalledSpec } from '../core/installer.js'
+import { digestFileContent } from '../core/sync-merge.js'
+import { versionSwaps, restoreReplaced, stageRestoreInstalls, checkRestoreSpecs, removePluginsBestEffort, verifyInstalledSpec } from '../core/installer.js'
 import { readProfileLockPins } from '../core/lockfile.js'
 import { inspectDshRuntime } from '../core/asar.js'
+const targetStamp=(review,body)=>createHash('sha256').update(JSON.stringify([review.targets,review.versions,review.links,body.localLinks,body.versionChoices,body.commitSha,body.stamp,body.customPathMap,body.onlyDirectoryId,body.conflictResolutions,body.unpinnedChoices,body.includePluginData,body.installMissing,body.modelsOnly])).digest('hex')
+export async function undoChecked(bak,remove,rollback=rollbackBackup){
+  const errors=[]
+  try{const r=await remove();for(const e of r?.errors||[])errors.push(e.name+'：'+e.error)}
+  catch(e){errors.push(String(e.message||e))}
+  try{rollback(bak)}catch(e){errors.push(String(e.message||e))}
+  return {ok:!errors.length,errors}
+}
+export function excludeDeleted(snap,baseline,confirmed=[]){
+  const held=new Set((baseline?.cloudDeleted||[]).filter(k=>!confirmed.includes(k)))
+  snap.files=snap.files.filter(f=>!held.has(f.path))
+  snap.manifest.files=snap.manifest.files.filter(f=>!held.has(f.path))
+  for(const k of held)delete snap.digests[k]
+  snap.manifest.totalFiles=snap.files.length
+  snap.manifest.totalBytes=snap.totalBytes=snap.files.reduce((n,f)=>n+f.size,0)
+  return [...held]
+}
 const snapshotStamp=(snap,cfg)=>createHash('sha256').update(JSON.stringify([snap.digests,cfg,snap.manifest.installedVersions])).digest('hex')
 import fs from 'node:fs'
 import path from 'node:path'
@@ -49,7 +70,7 @@ import {
 } from '../core/installer.js'
 import { runSelfCheck } from '../core/selfcheck.js'
 import {
-  collectLocalSnapshot,
+  collectLocalSnapshot, confirmedMissing,
   createPreRestoreBackup,
   ensureRescueScript,
   normalizeSnapshotConfig,
@@ -59,18 +80,18 @@ import {
   writeRestoredSnapshotFiles,
 } from '../core/snapshot.js'
 import {
-  clearGithubAuth,
-  loadGithubAuth,
+  clearGithubAuth as clearOld,
+  loadGithubAuth as oldGithub,
   loadGuardSettings,
   loadGuardState,
   loadSnapshotConfig,
-  loadSyncBaseline,
-  readJsonSafe,
-  saveGithubAuth,
+  loadSyncBaseline as githubBase,
+  readJsonSafe, writeJsonAtomic,
+
   saveGuardSettings,
   saveGuardState,
   saveSnapshotConfig,
-  saveSyncBaseline,
+  saveSyncBaseline as saveGithubBase,
 } from '../core/storage.js'
 import { diffThreeWay } from '../core/sync-merge.js'
 import { pickLocalDirectory } from './dialog.js'
@@ -217,12 +238,38 @@ function safeGet(ctx, name) {
 export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
   const connection = safeGet(ctx, 'connection')
   if (!connection?.fetch?.register) {
-    logger?.warn?.('[dsh-compat-keeper] connection.fetch.register 不可用')
+    logger?.warn?.('[dsh-environment-manager] connection.fetch.register 不可用')
     return () => {}
   }
 
   const dshHome = path.resolve(profileDir, '..', '..')
+  const local=device(guardDir,profileDir)
+  const loadGithubAuth=()=>local.github()||(local.legacy?oldGithub(guardDir):null)
+  const saveGithubAuth=(_,auth)=>{
+    local.storeGithub(auth)
+    if(local.legacy&&process.platform==='win32')clearOld(guardDir)
+  }
+  const clearGithubAuth=()=>{local.storeGithub(null);if(local.legacy)clearOld(guardDir)}
   let cachedPulledSnapshot = null
+  const baseFile=()=>path.join(guardDir,'base-'+hash([local.profile,providerKey()])+'.json')
+  const loadSyncBaseline=()=>{
+    if(fs.existsSync(baseFile()))return JSON.parse(fs.readFileSync(baseFile(),'utf8'))
+    if(!local.legacy)return null
+    if(local.id)return readJsonSafe(path.join(guardDir,'dav-baselines.json'),{})?.[local.id]||null
+    const old=githubBase(guardDir)
+    return old?.commitSha&&old.commitSha===loadGithubAuth()?.lastSnapshotSha?old:null
+  }
+  const saveSyncBaseline=(_,base)=>writeJsonAtomic(baseFile(),base,{mode:0o600})
+  const providerKey=()=>{
+    if(local.id)return 'dav:'+local.id
+    const a=loadGithubAuth(guardDir)
+    return 'github:'+JSON.stringify([a?.login,a?.repoName])
+  }
+  const boundStamp=(snapshot,config)=>snapshotStamp(snapshot,[config,providerKey(),loadSyncBaseline(guardDir)?.commitSha])
+  const destination=()=>local.id ? {provider:'webdav',connected:!!local.live,
+    lastPushedAt:loadSyncBaseline(guardDir)?.pushedAt||null} :
+    {...sanitizeGithubStatus(loadGithubAuth(guardDir),guardDir),provider:'github'}
+
   let snapshotRestoreJob = {
     running: false,
     step: 0,
@@ -243,6 +290,13 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
     return `node "${scriptPath.replace(/\\/g, '/')}"`
   }
 
+  let cachedSummary
+  function quickSummary(){
+    const key=providerKey()
+    if(!cachedSummary||cachedSummary.key!==key||Date.now()-cachedSummary.at>2000)
+      cachedSummary={key,at:Date.now(),value:computeQuickSnapshotSummary()}
+    return cachedSummary.value
+  }
   const computeQuickSnapshotSummary = () => {
     try {
       const cfg = normalizeSnapshotConfig(loadSnapshotConfig(guardDir))
@@ -281,8 +335,9 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
         hasBaseline: Boolean(baseline?.files),
         rescueCommand: buildRescueCommand(),
       }
-    } catch {
+    } catch (e) {
       return {
+        error:'读取失败：'+e.message,
         config: normalizeSnapshotConfig(loadSnapshotConfig(guardDir)),
         totalFiles: 0,
         totalBytes: 0,
@@ -311,7 +366,63 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
     })
   }
 
+  const makePortable=(forceCore=false)=>{
+    const snapshotConfig=normalizeSnapshotConfig(loadSnapshotConfig(guardDir))
+    if(forceCore)snapshotConfig.includeCore=true
+    const snap=collectLocalSnapshot({dshHome,profileDir,guardDir,snapshotConfig,dshVersion:loadGuardState(guardDir).lastDshVersion||'unknown'})
+    const base=loadSyncBaseline()
+    if(base)applyBaselineDeferredToSnapshot(snap,base,{appendDeferredBlocksFn:appendDeferredBlocks})
+    return snap
+  }
+  const lib=library(guardDir,local.profile,makePortable)
+  const profileBackups=()=>listBackups(guardDir).filter(b=>!b.profile||b.profile===profileDir)
+  const runTimer=()=>{
+    try{if(lib.enabled()&&!snapshotRestoreJob.running)
+      void withOpLock(guardDir,'local-backup',async()=>lib.tick()).catch(()=>{})
+    }catch(e){logger?.warn?.('本机备份设置读取失败')}
+  }
+  const startup=setTimeout(runTimer,30000),timer=setInterval(runTimer,60000)
+  startup.unref?.();timer.unref?.()
+  const protectBeforeUpdate=()=>withOpLock(guardDir,'backup-before-update',async()=>lib.capture('插件更新前'))
   const routes = [
+    {
+      path:ROUTE_PREFIX+'/snapshot/library',methods:['POST'],requireLoopback:true,requestBody:'buffered',
+      fetch:async request=>{
+        try{
+          const body=await readBody(request)
+          return ok(await withOpLock(guardDir,'local-library',async()=>{
+            const result=lib.action(body)
+            if(body.op==='list')result.backups=profileBackups()
+            return result
+          }))
+        }catch(e){return fail('library',e.message)}
+      }
+    },
+    {
+      path:ROUTE_PREFIX+'/snapshot/export',methods:['POST'],requireLoopback:true,requestBody:'buffered',
+      fetch:async request=>{try{
+        const b=await readBody(request)
+        return ok({archive:(b.id?lib.load(b.id):pack(makePortable())).toString('base64')})}catch(e){return fail('export',e.message)}}
+    },
+    {
+      path: ROUTE_PREFIX+'/snapshot/storage',methods:['POST'],requestBody:'buffered',requireLoopback:true,
+      fetch:async request=>{
+        try{
+          const body=await readBody(request)
+          return ok(await withOpLock(guardDir,'storage',async()=>{
+            if(body.provider==='test')return {check:await local.test()}
+            if(body.provider==='migrate'){
+              if(!local.legacy||!oldGithub(guardDir)||process.platform!=='win32')throw Error('无可迁移的旧授权')
+              saveGithubAuth(guardDir,oldGithub(guardDir))
+              return destination()
+            }
+            const result=await local.select(body)
+            cachedPulledSnapshot=null
+            return {...result,...destination()}
+          }))
+        }catch(e){return fail('storage',e.message)}
+      }
+    },
     {
       path: `${ROUTE_PREFIX}/state`,
       methods: ['GET'],
@@ -321,10 +432,11 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
         const auth = loadGithubAuth(guardDir)
         return ok({
           ...state,
+          destination: {...destination(),...local.view(),legacyGithub:!!(local.legacy&&oldGithub(guardDir))},
           settings: loadGuardSettings(guardDir),
           pluginsMd: readPluginsMdFile(guardDir),
           github: sanitizeGithubStatus(auth, guardDir),
-          snapshot: computeQuickSnapshotSummary(),
+          snapshot: quickSummary(),
         })
       },
     },
@@ -358,6 +470,7 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
           const auth = loadGithubAuth(guardDir)
           return ok({
             ...state,
+            destination:{...destination(),...local.view(),legacyGithub:!!(local.legacy&&oldGithub(guardDir))},snapshot:computeQuickSnapshotSummary(),settings:loadGuardSettings(guardDir),
             pluginsMd: readPluginsMdFile(guardDir),
             github: sanitizeGithubStatus(auth, guardDir),
           })
@@ -444,7 +557,7 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
             crossBlockedCount: res.crossBlockedCount,
             updates: res.updates,
             state: {
-              ...res.state,
+              ...res.state,destination:{...destination(),...local.view()},settings:loadGuardSettings(guardDir),snapshot:computeQuickSnapshotSummary(),
               pluginsMd: readPluginsMdFile(guardDir),
               github: sanitizeGithubStatus(auth, guardDir),
             },
@@ -467,6 +580,7 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
         const selfCheck = runSelfCheck({ profileDir, hostContext: ctx })
         if (!selfCheck.ok) return fail('selfcheck-locked', '本插件自检未通过，已锁定安装操作')
         try {
+          await protectBeforeUpdate()
           const res = await updatePluginToVersion({
             profileDir,
             guardDir,
@@ -479,7 +593,7 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
           return ok({
             ...res,
             state: {
-              ...res.state,
+              ...res.state,destination:{...destination(),...local.view()},settings:loadGuardSettings(guardDir),snapshot:computeQuickSnapshotSummary(),
               pluginsMd: readPluginsMdFile(guardDir),
               github: sanitizeGithubStatus(auth, guardDir),
             },
@@ -502,6 +616,7 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
           const auth = loadGithubAuth(guardDir)
           return ok({
             ...state,
+            destination:{...destination(),...local.view(),legacyGithub:!!(local.legacy&&oldGithub(guardDir))},snapshot:computeQuickSnapshotSummary(),settings:loadGuardSettings(guardDir),
             pluginsMd: readPluginsMdFile(guardDir),
             github: sanitizeGithubStatus(auth, guardDir),
           })
@@ -524,6 +639,7 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
             const st = loadGuardState(guardDir)
             items = Object.entries(st.updates || {}).map(([id, info]) => ({ id, version: info.latest }))
           }
+          await protectBeforeUpdate()
           const job = startBatchCrossUpdateJob({ profileDir, guardDir, items, hostContext: ctx })
           return ok(job)
         } catch (err) {
@@ -937,17 +1053,18 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
             }
           }
           // 检测上次同步后本机已删除的文件（仅限本次包含的模块，前端默认不勾选）
-          const includedSet = new Set(snap.manifest.includedModules || [])
-          const deletedFiles = []
-          for (const [p, prevSha] of Object.entries(baseline?.files || {})) {
-            if (!p.startsWith('snapshot/') || p === 'snapshot/manifest.json') continue
-            if (snap.digests[p]) continue
-            const mod = moduleOfSnapshotPath(p)
-            if (!includedSet.has(mod)) continue
-            deletedFiles.push({ path: p, module: mod, prevSha })
+          const deletedFiles=confirmedMissing(snap,cfg,baseline,{profileDir,dshHome})
+          let revision=null
+          if(baseline?.historical){
+            const remote=local.live,auth=remote?{}:loadGithubAuth()
+            if(local.id&&!remote)throw Error('请先连接 WebDAV')
+            const head=await (remote?.pull||pullSnapshotFromGithub)({token:auth.token,owner:auth.login,repoName:auth.repoName||DEFAULT_PRIVATE_REPO})
+            const differences=snap.files.filter(f=>head.filesMap[f.path]!==f.content).map(f=>f.path)
+            revision={sha:head.commitSha,differences}
           }
           return ok({
-            stamp:snapshotStamp(snap,cfg),
+            revision, stamp:boundStamp(snap,cfg),
+            cloudDeleted:(baseline?.cloudDeleted||[]).filter(k=>snap.digests[k]),
             blockedBySecrets: snap.secretFindings.length > 0,
             secretFindings: snap.secretFindings,
             overSizeLimit: snap.overSizeLimit,
@@ -959,7 +1076,7 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
             oldGuard:snap.files.some(f=>f.path==='snapshot/safety/rule.json'&&f.content.includes('"win_bash"')&&!f.content.includes('"ops_bash"')),
             pausedPlugins: snap.manifest.pausedPlugins,
             customRules: snap.manifest.customRules,
-            skipped: snap.skipped.slice(0, 20),
+            skipped: snap.skipped,
           })
         } catch (err) {
           return fail('snapshot-push-preview-failed', err instanceof Error ? err.message : String(err))
@@ -971,13 +1088,15 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
       methods: ['POST'],
       requestBody: 'buffered',
       fetch: async request => {
-        const auth = loadGithubAuth(guardDir)
-        if (!auth?.token || !auth?.login) {
-          return fail('github-not-connected', '请先授权登录 GitHub 账号')
-        }
+        const remote=local.live
+        const auth = local.id ? {} : loadGithubAuth(guardDir)
+        if(local.id&&!remote)return fail('storage','请先重新连接 WebDAV')
+        if (!remote && (!auth?.token || !auth?.login))return fail('github-not-connected','请先连接 GitHub')
         const body = await readBody(request)
         try {
           const result = await withOpLock(guardDir, 'snapshot-push', async () => {
+            if(remote!==local.live)throw Error('备份位置已切换，请重新预览')
+            if(remote&&local.readOnly)throw Error('此 WebDAV 仅可读取，请先重新验证写入与防覆盖')
             await doAudit(false)
             const state = loadGuardState(guardDir)
             const cfg = normalizeSnapshotConfig(loadSnapshotConfig(guardDir))
@@ -993,7 +1112,7 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
             if (prior) {
               applyBaselineDeferredToSnapshot(snap, prior, { appendDeferredBlocksFn: appendDeferredBlocks })
             }
-            if (body.stamp !== snapshotStamp(snap, cfg)) throw Error('本机配置有变化，重新预览后再推送')
+            if (body.stamp !== boundStamp(snap, cfg)) throw Error('本机配置有变化，重新预览后再推送')
             if (snap.secretFindings.length > 0) {
               const first = snap.secretFindings[0]
               throw new Error(`安全扫描拦截：${first.path}${first.line ? ` 第 ${first.line} 行` : ''} 命中「${first.kind}」（${first.excerpt}），已阻止推送`)
@@ -1004,9 +1123,22 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
             const confirmDeletes = Array.isArray(body.confirmDeletes)
               ? body.confirmDeletes.map(p => String(p || '').trim()).filter(Boolean)
               : []
-            const pushed = await pushSnapshotToGithub({
-              expectedHead: prior?.commitSha || null,
-              baselineFiles: prior?.files || {},
+            if(confirmDeletes.length){
+              const allowed=new Set(confirmedMissing(snap,cfg,prior,{profileDir,dshHome}).map(x=>x.path))
+              if(confirmDeletes.some(k=>!allowed.has(k)))throw Error('文件已恢复或不在当前备份范围，请重新预览删除项')
+            }
+            const recreatePaths=(prior?.cloudDeleted||[]).filter(k=>snap.digests[k] && Array.isArray(body.recreatePaths)&&body.recreatePaths.includes(k))
+            const held=excludeDeleted(snap,prior,recreatePaths)
+            let anchor=prior
+            if(prior?.historical){
+              const head=await (remote?.pull||pullSnapshotFromGithub)({token:auth.token,owner:auth.login,repoName:auth.repoName||DEFAULT_PRIVATE_REPO})
+              if(head.commitSha!==body.confirmRevision)throw Error('请先核对与云端最新版的区别')
+              anchor={commitSha:head.commitSha,files:Object.fromEntries(Object.entries(head.filesMap).map(([p,v])=>[p,digestFileContent(p,v)]))}
+            }
+            const pushed = await (remote?.push || pushSnapshotToGithub)({
+              recreatePaths,
+              expectedHead: anchor?.commitSha || null,
+              baselineFiles: anchor?.files || {},
               token: auth.token,
               owner: auth.login,
               repoName: auth.repoName || DEFAULT_PRIVATE_REPO,
@@ -1016,17 +1148,20 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
               deletePaths: confirmDeletes,
               message: typeof body.message === 'string' ? body.message : '',
             })
+            if(!remote){
             auth.lastPushedAt = pushed.pushedAt
             auth.lastPushedContent = pluginsMd
             auth.lastSnapshotSha = pushed.commitSha
             saveGithubAuth(guardDir, auth)
-            const nextBaselineFiles = { ...prior?.files, ...snap.digests }
+            }
+            const nextBaselineFiles = { ...anchor?.files, ...snap.digests }
             for (const dp of pushed.deletedPaths || []) delete nextBaselineFiles[dp]
             saveSyncBaseline(guardDir, {
               version: 1,
-              updatedAt: pushed.pushedAt,
+              updatedAt: pushed.pushedAt, pushedAt:pushed.pushedAt,
               commitSha: pushed.commitSha,
               files: nextBaselineFiles,
+              cloudDeleted:[...new Set([...held,...(pushed.deletedPaths||[])])],
               cordisPatchBase: snap.files.find(f => f.path === 'snapshot/profile/cordis.patch.yml')?.content ?? null,
               ...(prior?.deferredPatchBlocks ? { deferredPatchBlocks: prior.deferredPatchBlocks } : {}),
               ...(prior?.deferredPackageDeps ? { deferredPackageDeps: prior.deferredPackageDeps } : {}),
@@ -1049,11 +1184,12 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
       methods: ['POST'],
       requestBody: 'buffered',
       fetch: async request => {
-        const auth = loadGithubAuth(guardDir)
-        if (!auth?.token || !auth?.login) {
-          return fail('github-not-connected', '请先授权登录 GitHub 账号')
-        }
+        const remote=local.live
+        const auth = local.id ? {} : loadGithubAuth(guardDir)
+        if(local.id&&!remote)return fail('storage','请先重新连接 WebDAV')
+        if (!remote && (!auth?.token || !auth?.login))return fail('github-not-connected','请先连接 GitHub')
         const body = await readBody(request)
+        if(remote)return fail('storage','请在备份预览中逐项确认删除')
         const deletePaths = Array.isArray(body.paths) ? body.paths : (body.path ? [body.path] : [])
         if (!deletePaths.length) return fail('invalid-path', '请指定要从云端删除的文件路径')
         try {
@@ -1070,7 +1206,7 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
             if (prior) {
               const nextFiles = { ...prior.files }
               for (const p of res.removed) delete nextFiles[p]
-              saveSyncBaseline(guardDir, { ...prior, commitSha: res.commitSha, updatedAt: new Date().toISOString(), files: nextFiles })
+              saveSyncBaseline(guardDir, { ...prior, cloudDeleted:[...new Set([...(prior.cloudDeleted||[]),...(res.deletedPaths||[])])], commitSha: res.commitSha, updatedAt: new Date().toISOString(), files: nextFiles })
             }
             return res
           })
@@ -1079,6 +1215,24 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
           return fail('snapshot-delete-remote-failed', err instanceof Error ? err.message : String(err))
         }
       },
+    },
+    {
+      path: `${ROUTE_PREFIX}/snapshot/delete-backup`,methods:['POST'],requestBody:'buffered',
+      fetch:async request=>{
+        try {
+          const body=await readBody(request)
+          if(!body.backupId || body.confirmId!==body.backupId)throw Error('请重新确认')
+          return ok({items:await withOpLock(guardDir,'snapshot-delete',async()=>{
+            if(loadGuardState(guardDir).pendingRestoreVerification?.backupId===body.backupId)throw Error('此份等待验证')
+            if(!listBackups(guardDir).some(b=>b.id===body.backupId&&(!b.profile||b.profile===profileDir)))throw Error('请核对配置')
+            return deleteBackup(guardDir,body.backupId).filter(b=>!b.profile||b.profile===profileDir)
+          })})
+        }catch(e){return fail('delete-failed',e.message)}
+      },
+    },
+    {
+      path: `${ROUTE_PREFIX}/snapshot/backup-list`,methods:['GET'],
+      fetch:async()=>ok({items:profileBackups()}),
     },
     {
       path: `${ROUTE_PREFIX}/snapshot/rollback-last`,
@@ -1092,10 +1246,33 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
             const targetId = (typeof body.backupId === 'string' && body.backupId.trim())
               || state.pendingRestoreVerification?.backupId
               || null
-            const rolled = rollbackBackup(guardDir, targetId)
-            if (rolled.installedPlugins?.length > 0) {
-              await removePluginsBestEffort({ profileDir, names: rolled.installedPlugins })
+            const meta=previewRollback(guardDir,targetId)
+            if(meta.profile&&meta.profile!==profileDir)throw Error('不属于当前配置')
+            const summary={id:meta.id,targets:meta.targets,installed:meta.installedPlugins||[],replaced:meta.replacedPlugins||[],failures:meta.rollbackFailures||[]}
+            const stamp=hash(summary)
+            if(body.preview)return {...summary,stamp}
+            if(stamp!==body.stamp)throw Error('还原目标已变化，请重新核对')
+            const originals=meta.replacedPlugins || []
+            const validated=checkRestoreSpecs(originals)
+            if(validated.toInstall.some(x=>x.spec!==x.name+'@'+x.spec.split('@').at(-1)))throw Error('无效的旧版本记录')
+            if(originals.length)await stageRestoreInstalls(originals)
+            if(hash({...summary,targets:previewRollback(guardDir,meta.id).targets})!==stamp)throw Error('准备期间目标发生变化，请重新确认')
+            const safety=createPreRestoreBackup({profileDir,guardDir,empty:true})
+            for(const e of meta.targets)remember(safety,e.dest)
+            safety.meta.safety=true;finishBackup(safety)
+            const removed=await removePluginsBestEffort({profileDir,names:meta.installedPlugins||[]})
+            const errors=[...removed.errors,...await restoreReplaced(profileDir,originals)]
+            if(errors.length){
+              const file=path.join(guardDir,'backup',meta.id,'backup-meta.json')
+              const info=readJsonSafe(file,null)
+              const failed=errors.map(e=>e.name)
+              info.rollbackFailures=failed.map(n=>'插件尚未撤销：'+n)
+              info.installedPlugins=(info.installedPlugins||[]).filter(n=>failed.includes(n))
+              info.replacedPlugins=(info.replacedPlugins||[]).filter(x=>failed.includes(x.name))
+              writeJsonAtomic(file,info)
+              throw Error('插件撤销不完整，保留原留底，请重试：'+failed.join(', '))
             }
+            const rolled=rollbackBackup(guardDir,meta.id)
             const nextState = loadGuardState(guardDir)
             nextState.pendingRestoreVerification = null
             nextState.pendingRestart = true
@@ -1110,21 +1287,21 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
     },
     {
       path: `${ROUTE_PREFIX}/snapshot/history`,
-      methods: ['GET'],
+      methods: ['GET','POST'],
       requestBody: 'buffered',
-      fetch: async () => {
-        const auth = loadGithubAuth(guardDir)
-        if (!auth?.token || !auth?.login) {
-          return fail('github-not-connected', '请先授权登录 GitHub 账号')
-        }
+      fetch: async request => {
+        const remote=local.live
+        const auth = local.id ? {} : loadGithubAuth(guardDir)
+        if(local.id&&!remote)return fail('storage','请先重新连接 WebDAV')
+        if (!remote && (!auth?.token || !auth?.login))return fail('github-not-connected','请先连接 GitHub')
         try {
-          const commits = await listSnapshotCommits({
+          const commits = await (remote?.list || listSnapshotCommits)({
             token: auth.token,
             owner: auth.login,
             repoName: auth.repoName || DEFAULT_PRIVATE_REPO,
-            limit: 10,
+            cursor:(await readBody(request))?.cursor,limit: 10,
           })
-          return ok({ commits, rescueCommand: buildRescueCommand() })
+          return ok({ commits,warning:commits.warning,cursor:commits.cursor, rescueCommand: buildRescueCommand() })
         } catch (err) {
           return fail('snapshot-history-failed', err instanceof Error ? err.message : String(err))
         }
@@ -1135,21 +1312,24 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
       methods: ['POST'],
       requestBody: 'buffered',
       fetch: async request => {
-        const auth = loadGithubAuth(guardDir)
-        if (!auth?.token || !auth?.login) {
-          return fail('github-not-connected', '请先授权登录 GitHub 账号')
-        }
-        const body = await readBody(request)
+        const remote=local.live
+        const body=await readBody(request)
+        const offline=typeof body.archive==='string'||!!body.localId
+        const auth=offline||local.id?{}:loadGithubAuth(guardDir)
+        if(!offline&&local.id&&!remote)return fail('storage','请先重新连接 WebDAV')
+        if (!offline&&!remote && (!auth?.token || !auth?.login))return fail('github-not-connected','请先连接 GitHub')
+
         try {
-          const pulled = await pullSnapshotFromGithub({
+          const pulled = offline?fromPack(body.localId?lib.load(body.localId):Buffer.from(body.archive,"base64")):await (remote?.pull || pullSnapshotFromGithub)({
             token: auth.token,
             owner: auth.login,
             repoName: auth.repoName || DEFAULT_PRIVATE_REPO,
             commitSha: typeof body.commitSha === 'string' && body.commitSha.trim() ? body.commitSha.trim() : null,
           })
+          if(remote!==local.live)throw Error('备份位置已切换，请重新预览')
           cachedPulledSnapshot = pulled
           const cfg = normalizeSnapshotConfig(loadSnapshotConfig(guardDir))
-          const baseline = loadSyncBaseline(guardDir)
+          const baseline=offline?null:loadSyncBaseline(guardDir)
           const plan = planSnapshotRestore({
             dshHome,
             profileDir,
@@ -1160,9 +1340,13 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
             remoteFilesMap: pulled.filesMap,
           })
           pulled.latest=!body.commitSha
-          pulled.stamp=snapshotStamp(collectLocalSnapshot({dshHome,profileDir,guardDir,snapshotConfig:cfg}),cfg)
+          if(!offline&&body.commitSha){
+            const head=remote?(await remote.pull()).commitSha:(await listSnapshotCommits({token:auth.token,owner:auth.login,repoName:auth.repoName||DEFAULT_PRIVATE_REPO,limit:1}))[0]?.sha
+            pulled.latest=head===pulled.commitSha
+          }
+          pulled.stamp=boundStamp(collectLocalSnapshot({dshHome,profileDir,guardDir,snapshotConfig:cfg}),cfg)
           return ok({
-            stamp:pulled.stamp,
+            offline,stamp:pulled.stamp,
             repo: pulled.repo,
             commitSha: pulled.commitSha,
             shortSha: pulled.shortSha,
@@ -1177,6 +1361,34 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
       },
     },
     {
+      path: `${ROUTE_PREFIX}/snapshot/review-targets`,
+      methods:['POST'],requestBody:'buffered',
+      fetch:async request=>{
+        try{
+          const body=await readBody(request),cached=cachedPulledSnapshot
+          if(!cached||cached.commitSha!==body.commitSha||cached.stamp!==body.stamp)throw Error('请重新预览')
+          const customPathMap=body.customPathMap||{}
+          const source=body.onlyDirectoryId==='uncensored-models'&&body.modelsOnly===true ?
+            modelSubset(cached,customPathMap):body.onlyDirectoryId?directorySubset(cached,body.onlyDirectoryId,customPathMap[body.onlyDirectoryId]):cached
+          const cfg=normalizeSnapshotConfig(loadSnapshotConfig(guardDir))
+          const review=writeRestoredSnapshotFiles({dshHome,profileDir,guardDir,snapshotConfig:cfg,baseline:cached.offline?null:loadSyncBaseline(guardDir),
+            remoteManifest:source.manifest,remoteFilesMap:source.filesMap,conflictResolutions:body.conflictResolutions||{},
+            customPathMap,includePluginData:body.includePluginData!==false,dryRun:true})
+          const vp=planSnapshotRestore({dshHome,profileDir,guardDir,snapshotConfig:cfg,baseline:cached.offline?null:loadSyncBaseline(guardDir),
+            remoteManifest:source.manifest,remoteFilesMap:source.filesMap})
+          review.links=localLinks(vp,body.localLinks,source.manifest)
+          if(review.targets.some(t=>t.path.endsWith('memories.json'))){
+            const state=loadGuardState(guardDir)
+            const memory=state.plugins?.find(p=>p.id==='dsh-mnemon')
+            if(!memory||memory.needsApproval||!memory.enabled||memory.status==='issue')review.warnings=[
+              '记忆原文可以写入，但当前记忆插件尚未通过加载检查。请同时核对兼容设置，重启后再验证记忆。']
+          }
+          review.versions=vp.versionIssues
+          return ok({...review,stamp:targetStamp(review,body)})
+        }catch(e){return fail('preview-failed',e.message)}
+      },
+    },
+    {
       path: `${ROUTE_PREFIX}/snapshot/restore`,
       methods: ['POST'],
       requestBody: 'buffered',
@@ -1186,10 +1398,11 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
         if (snapshotRestoreJob.running) {
           return fail('busy', '当前已有快照恢复任务正在执行，请等待完成')
         }
-        const auth = loadGithubAuth(guardDir)
-        if (!auth?.token || !auth?.login) {
-          return fail('github-not-connected', '请先授权登录 GitHub 账号')
-        }
+        const remote=local.live
+        const offline=cachedPulledSnapshot?.offline===true
+        const auth=offline||local.id?{}:loadGithubAuth(guardDir)
+        if(!offline&&local.id&&!remote)return fail('storage','请先重新连接 WebDAV')
+        if (!offline&&!remote && (!auth?.token || !auth?.login))return fail('github-not-connected','请先连接 GitHub')
         const body = await readBody(request)
         const targetSha = typeof body.commitSha === 'string' && body.commitSha.trim() ? body.commitSha.trim() : null
         const conflictResolutions = body.conflictResolutions && typeof body.conflictResolutions === 'object' ? body.conflictResolutions : {}
@@ -1221,11 +1434,12 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
         ;(async () => {
           try {
             await withOpLock(guardDir, 'snapshot-restore', async () => {
+              if(remote!==local.live)throw Error('备份位置已切换，请重新预览')
               const cached=cachedPulledSnapshot
               if(!cached||cached.commitSha!==targetSha||cached.stamp!==body.stamp)throw Error('请重新预览备份')
-              const pulled=await pullSnapshotFromGithub({token:auth.token,owner:auth.login,repoName:auth.repoName||DEFAULT_PRIVATE_REPO,commitSha:cached.latest?null:targetSha})
+              const pulled=offline?structuredClone(cached):await (remote?.pull || pullSnapshotFromGithub)({token:auth.token,owner:auth.login,repoName:auth.repoName||DEFAULT_PRIVATE_REPO,commitSha:cached.latest?null:targetSha})
               const current=normalizeSnapshotConfig(loadSnapshotConfig(guardDir))
-              if(pulled.commitSha!==targetSha||pulled.repo!==cached.repo||snapshotStamp(collectLocalSnapshot({dshHome,profileDir,guardDir,snapshotConfig:current}),current)!==body.stamp)throw Error('云端或本机已变化，请重新预览')
+              if(pulled.commitSha!==targetSha||pulled.repo!==cached.repo||boundStamp(collectLocalSnapshot({dshHome,profileDir,guardDir,snapshotConfig:current}),current)!==body.stamp)throw Error('云端或本机已变化，请重新预览')
               if(onlyDirectoryId){
                 const partial = onlyDirectoryId === 'uncensored-models' && body.modelsOnly === true
                   ? modelSubset(pulled, customPathMap)
@@ -1236,7 +1450,7 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
               cachedPulledSnapshot=null
 
               const cfg = normalizeSnapshotConfig(loadSnapshotConfig(guardDir))
-              const baseline = loadSyncBaseline(guardDir)
+              const baseline=offline?null:loadSyncBaseline(guardDir)
               const plan = planSnapshotRestore({
                 dshHome,
                 profileDir,
@@ -1249,24 +1463,54 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
 
               // 阶段 1 演练校验：任何来源不明的插件在动磁盘前直接中止
               const pkgAction=plan.diff.actions.find(a=>a.path==='snapshot/profile/package.json')?.action
-              const pkgAllowed=pkgAction==='import'||(pkgAction==='conflict' && conflictResolutions['snapshot/profile/package.json']==='remote')
+              const pkgAllowed=conflictResolutions['snapshot/profile/package.json']!=='local'&&conflictResolutions['snapshot/profile/package.json']!=='skip'&&(pkgAction==='import'||(['conflict','keep'].includes(pkgAction) && conflictResolutions['snapshot/profile/package.json']==='remote'))
+              const pkgChoice=conflictResolutions['snapshot/profile/package.json']
+              const strictRequested=Object.values(body.versionChoices||{}).includes('strict')
+              const maySwap=pkgAllowed || (pkgAction==='same' && !['local','skip'].includes(pkgChoice))
+              if(strictRequested&&(!maySwap||onlyDirectoryId||!installMissing))throw Error('替换版本与当前恢复范围冲突，请重新选择')
+              const swaps=maySwap ? versionSwaps(plan.versionIssues,body.versionChoices||{}) : []
               let installPlan = { toInstall: [], skipped: [] }
               if (pkgAllowed && installMissing && plan.missingPlugins.length > 0) {
                 installPlan = checkRestoreSpecs(plan.missingPlugins, { unpinnedChoices })
               }
 
+              if(pkgAllowed&&!installMissing&&plan.missingPlugins.length)throw Error('插件尚未装齐，不能应用云端启停顺序；请保留本机或允许补装')
+              const review=writeRestoredSnapshotFiles({dshHome,profileDir,guardDir,snapshotConfig:cfg,baseline,
+                remoteManifest:pulled.manifest,remoteFilesMap:pulled.filesMap,conflictResolutions,customPathMap,includePluginData,
+                skippedPlugins:installPlan.skipped,dryRun:true})
+              review.links=localLinks(plan,body.localLinks,pulled.manifest)
+              if(review.links.length&&(!pkgAllowed||!installMissing||onlyDirectoryId))throw Error('请同时选择备份中的插件清单')
+              installPlan.toInstall.push(...review.links)
+              review.versions=plan.versionIssues
+              installPlan.toInstall.push(...swaps)
+              if(!body.targetStamp||body.targetStamp!==targetStamp(review,body))throw Error('目标位置或内容有变化，请重新确认')
+              if (installPlan.toInstall.length) {
+                snapshotRestoreJob.stepLabel = '正在临时目录试装并核对版本…'
+                if(swaps.length)await stageRestoreInstalls(swaps.map(x=>x.original))
+                await stageRestoreInstalls(installPlan.toInstall)
+                const checked = writeRestoredSnapshotFiles({dshHome,profileDir,guardDir,snapshotConfig:cfg,baseline,
+                  remoteManifest:pulled.manifest,remoteFilesMap:pulled.filesMap,conflictResolutions,customPathMap,includePluginData,
+                  skippedPlugins:installPlan.skipped,dryRun:true})
+                checked.links=localLinks(plan,body.localLinks,pulled.manifest)
+                checked.versions=planSnapshotRestore({dshHome,profileDir,guardDir,snapshotConfig:cfg,baseline,
+                  remoteManifest:pulled.manifest,remoteFilesMap:pulled.filesMap}).versionIssues
+                if (body.targetStamp !== targetStamp(checked,body)) throw Error('试装期间目标发生变化，未安装')
+              }
               // 本机留底 + 更新离线自救脚本
-              const bak = createPreRestoreBackup({ profileDir, guardDir })
+              const bak = createPreRestoreBackup({ profileDir, guardDir, baseFile:offline?null:baseFile() })
+              bak.meta.scoped=true
               snapshotRestoreJob.backupId = bak.backupId
-              snapshotRestoreJob.rescueCommand = `node "${bak.rescueScript.replace(/\\/g, '/')}"`
+              snapshotRestoreJob.rescueCommand = buildRescueCommand()+' '+bak.backupId
 
-              const newlyInstalled = []
+              const newlyInstalled = [], replaced=[]
               const autoRollbackAll = async () => {
-                if (newlyInstalled.length > 0) {
-                  await removePluginsBestEffort({ profileDir, names: newlyInstalled })
-                }
-                try { rollbackBackup(bak) } catch { /* leave backup for offline rescue */ }
-                snapshotRestoreJob.rolledBack = true
+                const outcome=await undoChecked(bak,async()=>{
+                  const errors=await restoreReplaced(profileDir,replaced)
+                  if(newlyInstalled.length)errors.push(...(await removePluginsBestEffort({profileDir,names:newlyInstalled})).errors)
+                  return {errors}
+                })
+                snapshotRestoreJob.rolledBack=outcome.ok
+                if(!outcome.ok)snapshotRestoreJob.rollbackErrors=outcome.errors
               }
 
               try {
@@ -1275,11 +1519,23 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
                 if (installPlan.toInstall.length > 0) {
                   for (let idx = 0; idx < installPlan.toInstall.length; idx++) {
                     const item = installPlan.toInstall[idx]
-                    snapshotRestoreJob.stepLabel = `步骤 2/4：正在安装缺失插件 (${idx + 1}/${installPlan.toInstall.length}) ${item.name}…`
+                    snapshotRestoreJob.stepLabel = `步骤 2/4：正在安装或核对插件 (${idx + 1}/${installPlan.toInstall.length}) ${item.name}…`
                     try {
-                      await installPluginSpecOnly({ profileDir, item })
-                      newlyInstalled.push(item.name)
-                      bak.meta.installedPlugins = [...newlyInstalled]
+                      const entry=path.join(profileDir,'node_modules',item.name)
+                      if(item.original){
+                        verifyInstalledSpec(item.original,readJsonSafe(path.join(entry,'package.json'),null))
+                        replaced.push(item.original)
+                        bak.meta.replacedPlugins=[...replaced]
+                        writeJsonAtomic(path.join(bak.destDir,'backup-meta.json'),bak.meta)
+                      }else if(fs.lstatSync(entry,{throwIfNoEntry:false}))throw Error('目标插件已存在，未修改')
+                      try { await installPluginSpecOnly({ profileDir, item }) }
+                      finally {
+                        if(!item.original && fs.lstatSync(entry,{throwIfNoEntry:false})) {
+                          newlyInstalled.push(item.name)
+                          bak.meta.installedPlugins = [...newlyInstalled]
+                          writeJsonAtomic(path.join(bak.destDir,'backup-meta.json'),bak.meta)
+                        }
+                      }
                       const installed = JSON.parse(fs.readFileSync(path.join(profileDir, 'node_modules', item.name, 'package.json'), 'utf8'))
                       const latestPkg = readJsonSafe(path.join(profileDir, 'package.json'), {}) || {}
                       const lockPins = readProfileLockPins(profileDir, latestPkg.dependencies || {})
@@ -1290,7 +1546,7 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
                         name: item.name,
                         error: err instanceof Error ? err.message : String(err),
                       })
-                      throw Error('补装失败，已自动回滚本次改动：' + item.name + '（' + (err instanceof Error ? err.message : String(err)) + '）')
+                      throw Error('补装失败：' + item.name + '（' + (err instanceof Error ? err.message : String(err)) + '）')
                     }
                   }
                 } else {
@@ -1311,7 +1567,7 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
                   remoteFilesMap: pulled.filesMap,
                   conflictResolutions,
                   customPathMap,
-                  skippedPlugins: installPlan.skipped,
+                  skippedPlugins: installPlan.skipped, expectedTargets:review.targets,managedRollback:true,installing:newlyInstalled.length+replaced.length>0,
                   includePluginData,
                   builtinPackages: (() => { try { const rt = inspectDshRuntime(); return rt.ok ? rt.builtinPackages : null } catch { return null } })(),
                 })
@@ -1323,27 +1579,23 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
                   // 按目录单独补回后，同步更新该目录文件与关联设置块的基线，并从暂缓表中移除已补回项
                   const mergedBaseFiles = { ...(baseline?.files || {}), ...(res.nextBaseline?.files || {}) }
                   const prevDeferredBlocks = { ...(baseline?.deferredPatchBlocks || {}) }
-                  const restoredKeys = new Set(Object.keys(pulled.filesMap || {}))
-                  const restoredPatchRows = new Set(
-                    (pulled.filesMap?.['snapshot/profile/cordis.patch.yml'] || '')
-                      ? Object.keys(prevDeferredBlocks).filter(k => {
-                          if (k.startsWith('provider:llm-pi-ai/')) {
-                            const pid = k.slice('provider:llm-pi-ai/'.length)
-                            return Boolean(pulled.manifest?._subsetProviderMerge?.[pid])
-                          }
-                          return (pulled.filesMap['snapshot/profile/cordis.patch.yml'] || '').includes(`{{EXTRA:${onlyDirectoryId}}}`)
-                            || (pulled.manifest?.customRules?.[0]?.linkedBlocks || []).includes(k)
-                        })
-                      : []
-                  )
-                  for (const rk of restoredPatchRows) delete prevDeferredBlocks[rk]
-                  if (restoredKeys.has('snapshot/profile/cordis.patch.yml')) delete prevDeferredBlocks['id:agent-default-model']
-                  saveSyncBaseline(guardDir, {
+                  const patchKey='snapshot/profile/cordis.patch.yml'
+                  if(res.written.includes('profile/cordis.patch.yml')){
+                    const links=pulled.manifest.customRules[0]?.linkedBlocks||[]
+                    for(const key of Object.keys(prevDeferredBlocks)){
+                      if((onlyDirectoryId==="uncensored-models"&&key==="insert:preset-local-model")||links.includes(key)||prevDeferredBlocks[key].includes('{{EXTRA:'+onlyDirectoryId+'}}'))delete prevDeferredBlocks[key]
+                    }
+                    if(/^- id: agent-default-model/m.test(pulled.filesMap[patchKey]||''))delete prevDeferredBlocks['id:agent-default-model']
+                  }
+                  // A directory subset is not the complete shared profile.
+                  if(baseline?.files?.[patchKey])mergedBaseFiles[patchKey]=baseline.files[patchKey]
+                  else delete mergedBaseFiles[patchKey]
+                  if(!offline)saveSyncBaseline(guardDir, {
                     version: 1,
                     updatedAt: new Date().toISOString(),
                     commitSha: baseline?.commitSha || pulled.commitSha,
-                    files: mergedBaseFiles,
-                    cordisPatchBase: res.nextBaseline?.cordisPatchBase ?? baseline?.cordisPatchBase ?? null,
+                    files: mergedBaseFiles,cloudDeleted:res.nextBaseline.cloudDeleted||[],
+                    cordisPatchBase: baseline?.cordisPatchBase ?? null,
                     deferredPatchBlocks: prevDeferredBlocks,
                     ...(baseline?.deferredPackageDeps ? { deferredPackageDeps: baseline.deferredPackageDeps } : {}),
                     ...(baseline?.restoredDepSpecs ? { restoredDepSpecs: baseline.restoredDepSpecs } : {}),
@@ -1353,12 +1605,12 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
                   snapshotRestoreJob.summary = `目录补回完成（${onlyDirectoryId}）：写入 ${res.written.length} 项；未改动其他配置。请确认后重启。`
                   return
                 }
-                saveSyncBaseline(guardDir, { ...res.nextBaseline, commitSha: pulled.commitSha })
+                if(!offline)saveSyncBaseline(guardDir, { ...res.nextBaseline, pushedAt:baseline?.pushedAt||null, pulledAt:new Date().toISOString(), historical:!cached.latest,commitSha: pulled.commitSha })
 
                 // 阶段 4：跑一次兼容性体检并登记「重启后自检」，重启全部健康后自动将留底标为已验证
                 snapshotRestoreJob.step = 4
-                snapshotRestoreJob.stepLabel = '步骤 4/4：正在执行兼容性体检与跨版放行…'
-                const auditState = await doAudit(true, false)
+                snapshotRestoreJob.stepLabel = '步骤 4/4：正在只读检查兼容性…'
+                const auditState = await doAudit(false, false)
                 auditState.pendingRestart = true
                 auditState.pendingRestoreVerification = {
                   backupId: bak.backupId,
@@ -1371,7 +1623,7 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
                 saveGuardState(guardDir, auditState)
 
                 finishBackup(bak)
-                snapshotRestoreJob.summary = `恢复完成：补装 ${snapshotRestoreJob.installed.length} 个插件` +
+                snapshotRestoreJob.summary = `恢复完成：处理 ${snapshotRestoreJob.installed.length} 个插件` +
                   (installPlan.skipped.length ? `（跳过未锁定 ${installPlan.skipped.length} 个）` : '') +
                   `，写入 ${res.written.length} 项配置/文件` +
                   (snapshotRestoreJob.deletedCount ? `，同步删除 ${snapshotRestoreJob.deletedCount} 项` : '') +
@@ -1385,7 +1637,7 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
             snapshotRestoreJob.error = err instanceof Error ? err.message : String(err)
             snapshotRestoreJob.summary = snapshotRestoreJob.rolledBack
               ? `恢复失败（已自动回滚到恢复前状态）：${snapshotRestoreJob.error}`
-              : `恢复失败：${snapshotRestoreJob.error}`
+              : (snapshotRestoreJob.rollbackErrors?'撤销未完成：'+snapshotRestoreJob.rollbackErrors.join('；')+'。请检查留底。':'')+`恢复失败：${snapshotRestoreJob.error}`
           } finally {
             snapshotRestoreJob.running = false
           }
@@ -1412,17 +1664,18 @@ export function installGuardRoutes(ctx, { profileDir, guardDir, logger }) {
         if (!access.ok) {
           return fail('forbidden', access.reason, 403)
         }
-        return rawFetch(request)
+        try{return await rawFetch(request)}finally{if(request.method==='POST')cachedSummary=null}
       },
     }
     try {
       const dispose = connection.fetch.register(guardedRoute)
       if (typeof dispose === 'function') disposers.push(dispose)
     } catch (err) {
-      logger?.warn?.(`[dsh-compat-keeper] 注册路由 ${r.path} 失败:`, err)
+      logger?.warn?.(`[dsh-environment-manager] 注册路由 ${r.path} 失败:`, err)
     }
   }
   return () => {
+    clearTimeout(startup);clearInterval(timer);local.dispose()
     for (const d of disposers) {
       try { d() } catch { /* ignore */ }
     }

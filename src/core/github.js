@@ -22,7 +22,7 @@ function ghHeaders(token) {
     Authorization: `Bearer ${token}`,
     Accept: 'application/vnd.github+json',
     'X-GitHub-Api-Version': '2022-11-28',
-    'User-Agent': 'dsh-compat-keeper',
+    'User-Agent': 'dsh-environment-manager',
     'Content-Type': 'application/json',
   }
 }
@@ -68,7 +68,7 @@ export async function startGithubDeviceFlow(clientId = DEFAULT_GITHUB_OAUTH_CLIE
   if (!cid) throw new Error('缺少 GitHub OAuth Client ID')
   const r = await ghJson('https://github.com/login/device/code', {
     method: 'POST',
-    headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'User-Agent': 'dsh-compat-keeper' },
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'User-Agent': 'dsh-environment-manager' },
     body: JSON.stringify({ client_id: cid, scope: 'repo' }),
   }, { fetchImpl })
   if (!r.ok || !r.data?.device_code || !r.data?.user_code) {
@@ -91,7 +91,7 @@ export async function pollGithubDeviceFlow(clientId, deviceCode, { fetchImpl = f
   const cid = String(clientId || DEFAULT_GITHUB_OAUTH_CLIENT_ID).trim()
   const r = await ghJson('https://github.com/login/oauth/access_token', {
     method: 'POST',
-    headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'User-Agent': 'dsh-compat-keeper' },
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'User-Agent': 'dsh-environment-manager' },
     body: JSON.stringify({
       client_id: cid,
       device_code: String(deviceCode || '').trim(),
@@ -161,7 +161,7 @@ export async function ensurePrivatePluginsRepo(token, owner, repoName = DEFAULT_
       name: repoName,
       private: true,
       auto_init: true,
-      description: 'My private DeepSeek Harness plugins & config snapshot repository (managed by dsh-compat-keeper)',
+      description: 'My private DeepSeek Harness plugins & config snapshot repository (managed by dsh-environment-manager)',
     }),
   }, { fetchImpl })
   if (!created.ok) {
@@ -246,7 +246,7 @@ export async function pushSnapshotToGithub({
   pluginsMd = '',
   manifest,
   files = [],
-  deletePaths = [],
+  deletePaths = [], recreatePaths = [],
   message = '',
   expectedHead, baselineFiles,
   fetchImpl = fetch,
@@ -324,6 +324,7 @@ export async function pushSnapshotToGithub({
       treeDeletions.push({ path: dp, mode: '100644', type: 'blob', sha: null })
     }
     for(const f of files){
+      if(tombstones.has(f.path)&&!recreatePaths.includes(f.path))throw Error('云端已删除，请先拉取后明确选择重新上传：'+f.path)
       const prev=index.get(f.path)
       const sha256=digestFileContent(f.path,f.content)
       if(prev&&prev.sha256!==sha256&&baselineFiles!==undefined&&baselineFiles?.[f.path]!==prev.sha256)throw Error('同一文件有未解决差异，请先核对：'+f.path)
@@ -337,7 +338,7 @@ export async function pushSnapshotToGithub({
       totalBytes:[...index.values()].reduce((n,f)=>n+Number(f.size||0),0),
       includedModules:[...new Set([...old.includedModules,...manifest.includedModules])],
       customRules:[...rules.values()],
-      deletedFiles:[...tombstones.values()].slice(-200)}
+      deletedFiles:[...tombstones.values()]}
     if(!core)for(const key of ['bundleOrder','pausedPlugins','installedVersions','pinnedSpecs'])if(old[key]!==undefined)manifest[key]=old[key]
     if(!core)pluginsMd=null
   }
@@ -516,7 +517,7 @@ export async function deleteSnapshotFilesFromGithub({
     totalFiles: index.size,
     totalBytes: nextFiles.reduce((n, f) => n + Number(f.size || 0), 0),
     ...(updatedCustomRules ? { customRules: updatedCustomRules } : {}),
-    deletedFiles: [...tombstones.values()].slice(-200),
+    deletedFiles: [...tombstones.values()],
   }
   const manifestJson = `${JSON.stringify(nextManifest, null, 2)}\n`
   const blobRes = await ghJson(`${baseUrl}/git/blobs`, {

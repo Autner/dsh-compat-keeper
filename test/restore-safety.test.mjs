@@ -140,7 +140,7 @@ probe('rescue: recover profile and overwritten personal skill',({args,file,profi
  const bak=sn.createPreRestoreBackup(args)
  args.remoteFilesMap[skill]='cloud';args.remoteFilesMap[yml]='- id: demo\n'
  sn.writeRestoredSnapshotFiles(args)
- execFileSync(process.execPath,[bak.rescueScript],{stdio:'pipe'})
+ execFileSync(process.execPath,[bak.rescueScript,bak.backupId],{stdio:'pipe'})
  assert.equal(read(join(profileDir,'cordis.patch.yml')),'# local\n')
  assert.equal(read(file),'local')
 })

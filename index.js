@@ -1,14 +1,14 @@
 /**
- * dsh-compat-keeper 宿主入口（零强依赖、无版本限制、启动自检优先）
+ * dsh-environment-manager 宿主入口（零强依赖、无版本限制、启动自检优先）
  */
 import fs from 'node:fs'
 import path from 'node:path'
 import { runFullAudit } from './src/core/checker.js'
 import { runSelfCheck } from './src/core/selfcheck.js'
-import { ensureDir, loadGuardSettings, resolveDshHome, resolveGuardDir, resolveProfileDir } from './src/core/storage.js'
+import { ensureDir, loadGuardState, loadGuardSettings, resolveDshHome, resolveGuardDir, resolveProfileDir } from './src/core/storage.js'
 import { installGuardRoutes } from './src/host/routes.js'
 
-export const name = 'dsh-compat-keeper'
+export const name = 'dsh-environment-manager'
 // 故意不声明硬性 inject，避免 DSH 未来内部服务更名导致本插件卡死在 never started
 export const inject = []
 
@@ -77,7 +77,9 @@ export function apply(ctx) {
     try {
       const selfCheck = runSelfCheck({ profileDir, hostContext: scope })
       // 默认只读体检：只有用户在设置里打开 autoFix 才会在启动阶段改写 DSH 官方配置
-      const { autoFix } = loadGuardSettings(guardDir)
+      // A restore may request review on the next launch. Do not expand the
+      // confirmed write set by applying unrelated automatic repairs on boot.
+      const autoFix = !loadGuardState(guardDir).pendingRestoreVerification && loadGuardSettings(guardDir).autoFix
       const state = await runFullAudit({
         profileDir,
         guardDir,
@@ -88,17 +90,17 @@ export function apply(ctx) {
       })
       if (!state.selfCheck?.ok) {
         writeBootDiag(guardDir, { stage, ok: false, failed: state.selfCheck?.failed })
-        logger.warn?.(`[dsh-compat-keeper] (${stage}) 自检失败，已停用自动改写：`, state.selfCheck?.failed)
+        logger.warn?.(`[dsh-environment-manager] (${stage}) 自检失败，已停用自动改写：`, state.selfCheck?.failed)
       } else {
         const bridged = state.plugins.filter(p => p.status === 'bridged').length
         const paused = state.plugins.filter(p => p.status === 'paused').length
         const issues = state.plugins.filter(p => p.status === 'issue').length
         writeBootDiag(guardDir, { stage, ok: true, dsh: state.lastDshVersion, bridged, paused, issues, pendingRestart: state.pendingRestart, pendingFixes: state.pendingFixes || 0, mode: autoFix ? 'auto-fix' : 'read-only' })
-        logger.info?.(`[dsh-compat-keeper] (${stage}) 体检完成：DSH ${state.lastDshVersion}，跨版放行 ${bridged}，异常 ${issues}，已暂停 ${paused}`)
+        logger.info?.(`[dsh-environment-manager] (${stage}) 体检完成：DSH ${state.lastDshVersion}，跨版放行 ${bridged}，异常 ${issues}，已暂停 ${paused}`)
       }
     } catch (err) {
       writeBootDiag(guardDir, { stage, error: err instanceof Error ? err.stack || err.message : String(err) })
-      logger.warn?.(`[dsh-compat-keeper] (${stage}) 体检异常：`, err)
+      logger.warn?.(`[dsh-environment-manager] (${stage}) 体检异常：`, err)
     }
   }
 
@@ -114,6 +116,6 @@ export function apply(ctx) {
     ctx.effect(() => () => {
       clearTimeout(timer)
       disposeRoutes()
-    }, 'dsh-compat-keeper cleanup')
+    }, 'dsh-environment-manager cleanup')
   }
 }

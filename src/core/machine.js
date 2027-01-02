@@ -204,7 +204,7 @@ export function detectLinkedBlocks(rule, portablePatchText, { fileRelPaths = [] 
   const { rows } = parseCordisPatchBlocks(portablePatchText)
   const marker = `{{EXTRA:${ruleId}}}`
   for (const r of rows) {
-    if (r.text.includes(marker)) found.push(r.key)
+    if (r.text.includes(marker) || (ruleId==='uncensored-models' && r.key==='insert:preset-local-model')) found.push(r.key)
   }
 
   const looksLikeLocalModelDir =
@@ -262,7 +262,9 @@ export function splitUnmapped(text, map, rules = []) {
 
   for (const r of rows) {
     const hasUnmappedPlaceholder = [...r.text.matchAll(/\{\{EXTRA:([^}]+)\}\}/g)].some(m => !extraMap[m[1]])
-    if (hasUnmappedPlaceholder || unmappedRowKeys.has(r.key)) {
+    const waitingPreset=r.key==='insert:preset-local-model' && !extraMap['uncensored-models'] &&
+      (ruleList.some(x=>x.id==='uncensored-models') || /dsh-local-(model-manager|web-toggle)|local-uncensored:/.test(text))
+    if (waitingPreset || hasUnmappedPlaceholder || unmappedRowKeys.has(r.key)) {
       deferred.push({ key: r.key, text: r.text })
       continue
     }

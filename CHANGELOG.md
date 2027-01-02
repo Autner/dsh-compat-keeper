@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.6.0-rc.1 — GitHub source preview / 源码预览版（未发布到 npm）
+
+- 仓库更名为 Autner/dsh-environment-manager。沿用旧版数据目录、接口及清单格式，保留本机管理器的启停状态。
+- 正式图标更换为「晴空蓝」，界面与资源包统一使用透明图标，附 SVG 和 25 种尺寸的 PNG。
+- 自救按编号执行，未指定编号只列出留底；先保护现场，撤销失败项不再参与清理。
+- 区分跳过与删除，推送前重新核对文件；记忆原文和摘要可明确同步删除及撤销。
+- 已保存 WebDAV 账号手动连接尊重自动连接偏好；定时存档遗失或损坏时补建。
+- Windows 本机连接保管、WebDAV 自动重连和可选防覆盖验证；分位置记录，旧版另存和历史分页。
+- 只读恢复体检、可撤销的文件回退、待放行识别、离线包、记忆原文选项和逐项比较。
+- 修正路径标点、跳过统计；增加定时本机存档、更新前留档、保留预览、锁定及备注。
+
+- Renamed to @autner/dsh-environment-manager. Existing npm installs are not automatically migrated. Keep only one manager active; v1 manifests and the local data directory remain compatible.
+
 ## 0.4.0 — 2026-12-30
 
 - **Renamed to `dsh-compat-keeper` (`@autner/dsh-compat-keeper`)** to distinguish this compatibility & version-management plugin from security-audit `dsh-plugin-guard` plugins in the ecosystem.
